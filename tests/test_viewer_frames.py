@@ -283,3 +283,22 @@ def test_k_classes_replayed_in_order_tensor_last(built):
     assert rows["d10.2-D16.7"] == 1 + 36 + 36                       # b = 0 row first, then the two shells
     assert rows["d7.6-D45.9"] == 1 + 36
     assert rows[TENSOR_CLASS] == 1 + 36 * 3 + 3                     # b = 0, three planar shells, three spherical
+
+
+def test_l_a_planar_entry_states_its_in_plane_axes_and_the_period(built):
+    """Each planar entry carries, per row, the two in-plane unit axes the builder used (orthogonal to the row's normal
+    and to each other), and the manifest says the planar series has period 360 degrees."""
+    man = built[4]
+    assert "period 360 degrees" in man["planar_note"]
+    planar = [e for e in man["rotating"] if e["acquisition"] == "planar"]
+    assert len(planar) == 3
+    normals = np.array([vf.gradient(a) for a in vf.ANGLES_DEG])
+    for e in planar:
+        ax = np.array(e["waveform"]["in_plane_axes"])
+        assert ax.shape == (36, 2, 3) and "period 360 degrees" in e["waveform"]["in_plane_note"]
+        np.testing.assert_allclose(np.linalg.norm(ax, axis=-1), 1.0, atol=1e-12)
+        np.testing.assert_allclose(np.einsum("rki,ri->rk", ax, normals), 0.0, atol=1e-12)
+        np.testing.assert_allclose(np.einsum("ri,ri->r", ax[:, 0], ax[:, 1]), 0.0, atol=1e-12)
+    for e in man["rotating"]:
+        if e["acquisition"] != "planar":
+            assert "in_plane_axes" not in e["waveform"]

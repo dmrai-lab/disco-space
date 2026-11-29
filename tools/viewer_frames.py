@@ -58,6 +58,8 @@ SOURCE_MD_MASK_ROW = "| `DiSCo_mask.nii.gz` | the 40³ mask of the phantom's vox
 STANDIN_UNITS = {"signal": "S/S0, dimensionless", "b": "s/mm^2", "se": "standard error of S/S0", "s0": "arbitrary, max 1"}
 STANDIN_CONVENTION = ("frame a is the replay of the unrotated phantom with the gradient R^T(angle) x_lab; "
                       "the page rotates the volume by +angle about the axis to show the lab view")
+PLANAR_NOTE = ("a planar frame depends on the in-plane orientation of its two waveforms; the series has period 360 degrees. "
+               "in_plane_axes gives, per row, the unit axes of the first and of the second in-plane waveform")
 STANDIN_MASK = {"key": "mask", "meaning": "True where the voxel holds walkers; signal keys are NaN elsewhere"}
 STANDIN_ROI_MASK = {
     "key": "roi_mask",
@@ -201,6 +203,10 @@ def plan(shapes, envelope, class_b=None):
         fact_dirs = dir_rows if dir_rows is not None else [[0.0, 0.0, 1.0]]
         facts = _waveform_facts(shapes, cls, encoding, b_play, fact_dirs, solve=not fixed_by_class)
         facts["envelope"] = _envelope_decision(facts, envelope)
+        if encoding == "PTE":                              # the two in-plane unit axes of each row, as the builder made them
+            frames = [T.frame(d) for d in np.asarray(fact_dirs, np.float64).reshape(-1, 3)]
+            facts["in_plane_axes"] = [[[float(x) for x in R[:, 1]], [float(x) for x in R[:, 2]]] for R in frames]
+            facts["in_plane_note"] = PLANAR_NOTE
         acqs.append(dict(
             key=key, cls=cls, encoding=encoding, acquisition=acquisition, label=label,
             asked_b_s_mm2=float(asked), b_play_s_mm2=b_play, fixed_by_class=fixed_by_class,
@@ -468,6 +474,7 @@ def manifest(cfg, layout, acquisitions, seconds=None, argv=None, utc=None, walke
         "envelope_warnings": warnings,
         "not_available": not_available,
         "split_half_floor_meaning": split_half_floor_meaning,
+        "planar_note": PLANAR_NOTE,
         "made_by": {"command_line": " ".join(sys.argv if argv is None else argv),
                     "utc": utc or datetime.now(timezone.utc).isoformat(timespec="seconds")},
     }

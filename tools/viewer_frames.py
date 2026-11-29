@@ -298,14 +298,21 @@ def walkers_per_voxel(layout):
     if inner is None:
         return None
     try:
-        w = np.asarray(inner._column("w"))
-        tiles = np.asarray(inner._column("tiles"))
+        w = inner._column("w")                                # (n_tiles, tile): one weight per row, 0 where a tile is padded
+        tiles = np.asarray(inner._column("tiles"))            # (n_tiles,): 2 * voxel + half
         n_vox = int(np.prod(np.asarray(layout.mask).shape))
-        cnt = np.bincount(tiles[np.asarray(w) > 0], minlength=2 * n_vox).reshape(n_vox, 2).sum(1)
-        cnt = cnt.reshape(np.asarray(layout.mask).shape)
-        return {"per_voxel_min": int(cnt.min()), "per_voxel_median": float(np.median(cnt)), "per_voxel_max": int(cnt.max()),
-                "how": "rows of positive weight per voxel (the walk's two split halves per voxel), from the layout's w and tiles columns"}
-    except (AttributeError, KeyError, OSError, ValueError):
+        if tiles.ndim != 1 or int(tiles.max()) >= 2 * n_vox:
+            return None
+        rows = np.zeros(len(tiles), np.int64)
+        for i in range(0, len(tiles), 1 << 17):               # a chunk of tiles at a time: the column is several GB
+            rows[i:i + (1 << 17)] = (np.asarray(w[i:i + (1 << 17)]) > 0).sum(1)
+        cnt = np.bincount(tiles, weights=rows, minlength=2 * n_vox).reshape(n_vox, 2).sum(1).astype(np.int64)
+        seeded = cnt[cnt > 0]
+        return {"total": int(cnt.sum()), "voxels_with_walkers": int(seeded.size), "per_voxel_min": int(seeded.min()),
+                "per_voxel_median": float(np.median(seeded)), "per_voxel_max": int(seeded.max()),
+                "how": "rows of positive weight per voxel (the walk's two split halves of a voxel together), counted from the "
+                       "layout's w and tiles columns; the statistics are over the voxels that hold walkers"}
+    except (AttributeError, KeyError, OSError, ValueError, IndexError):
         return None
 
 
@@ -526,6 +533,8 @@ def main(argv=None):
                     if a["source"] == "s0" or a["cls"] in run_classes
                     or a["waveform"]["envelope"]["decision"] == "outside_envelope"]
     local = None if args.layout in (None, "none", "None") else args.layout
+    # the layout opens (and downloads) one partition per class of the config: open only the classes this run plays
+    cfg = dict(cfg, shapes={name: sh for name, sh in shapes.items() if name in run_classes})
     layout = Layout.load(cfg, local=local)
     arrays, seconds = run(layout, acquisitions, out_dir=args.out)
     m = manifest(cfg, layout, acquisitions, seconds, argv=sys.argv if argv is None else argv)

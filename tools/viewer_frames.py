@@ -5,7 +5,9 @@ time-segment layout (demo mode) class by class.
     python tools/viewer_frames.py --dry-plan
 
 Output, in exactly the stand-in's format (schema ``disco-viewer-frames/1``): ``frames.npz`` (float32 arrays, index
-order [z, y, x], NaN where the mask is False, plus the bool ``mask``) and ``manifest.json``.
+order [z, y, x], NaN exactly where the walker ``mask`` is False, plus the bool arrays ``mask`` -- the voxels that hold
+walkers, ``M0 > 0`` -- and ``roi_mask`` -- the published DiSCo mask -- and the float32 walker-count array
+``fixed/walkers_per_voxel``, 0 where a voxel holds none) and ``manifest.json``.
 
 The rotation is about the phantom grid's z axis: frame a is the replay of the unrotated phantom with the gradient
 ``g(a) = (cos a, -sin a, 0)``, ``a = 0, 10, ..., 350`` degrees. Every acquisition's manifest entry carries the b the
@@ -39,12 +41,31 @@ NOMINAL_BS = (1000.0, 1925.0, 3094.0)
 PGSE_CLASS = "d10.2-D16.7"          # DiSCo's delta 10.2 / Delta 16.7 ms: shells b = 1000, 1925
 PGSE_CLASS_B3094 = "d7.6-D45.9"     # DiSCo's delta 7.6 / Delta 45.9 ms: the class fixes its own shell b = 3091
 OGSE_CLASS = "cos-f50-T20"          # cosine OGSE 50 Hz, one 20 ms period each side of the 180
-SE_KEY = "fixed/se/pgse/b3094"
+SE_KEY = "fixed/se/pgse/b3094"                                  # absent from the npz and from fixed: not_available
+SPLIT_HALF_FLOOR_KEY = "fixed/split_half_floor/pgse/b3094"
+WALKERS_KEY = "fixed/walkers_per_voxel"
+
+#: the published DiSCo mask, quoted from this repository's data/SOURCE.md verbatim
+DISCO_MASK_FILE = "data/DiSCo_mask.nii.gz"
+SOURCE_MD_PROVENANCE = (
+    "From the Diffusion-Simulated Connectivity (DiSCo) dataset, Rafael-Patino J., Girard G., Truffet R., Pizzolato M.,\n"
+    "Caruyer E., Thiran J.-P., \"The Diffusion-Simulated Connectivity (DiSCo) dataset\", Data in Brief 38 (2021) 107429,\n"
+    "https://doi.org/10.1016/j.dib.2021.107429; data on Mendeley Data, https://doi.org/10.17632/fgf86jdfg6.1 "
+    "(files checked by sha256 against the published release). Licence CC BY 4.0."
+)
+SOURCE_MD_MASK_ROW = "| `DiSCo_mask.nii.gz` | the 40³ mask of the phantom's voxels (the tracking domain) |"
 
 STANDIN_UNITS = {"signal": "S/S0, dimensionless", "b": "s/mm^2", "se": "standard error of S/S0", "s0": "arbitrary, max 1"}
 STANDIN_CONVENTION = ("frame a is the replay of the unrotated phantom with the gradient R^T(angle) x_lab; "
                       "the page rotates the volume by +angle about the axis to show the lab view")
-STANDIN_MASK = {"key": "mask", "meaning": "True where the voxel holds water; signal keys are NaN elsewhere"}
+STANDIN_MASK = {"key": "mask", "meaning": "True where the voxel holds walkers; signal keys are NaN elsewhere"}
+STANDIN_ROI_MASK = {
+    "key": "roi_mask",
+    "meaning": "True where the voxel is inside the published DiSCo mask (the phantom's tracking domain)",
+    "source": {"file": DISCO_MASK_FILE,
+               "data/SOURCE.md": SOURCE_MD_PROVENANCE,
+               "data/SOURCE.md, file table": SOURCE_MD_MASK_ROW},
+}
 STANDIN_ADDS = ["per acquisition: waveform (delta, Delta, G, b-tensor eigenvalues, TE, OGSE frequency)",
                 "pack: public name and revision",
                 "engine: public name and version",
@@ -201,11 +222,11 @@ def plan(shapes, envelope, class_b=None):
         add(f"fixed/spherical/b{int(b)}", tc, "STE", b, "spherical", "spherical b-tensor", False, [gradient(0.0)])
     add("fixed/s0", PGSE_CLASS, None, 0.0, "s0", "b = 0", False, [[0.0, 0.0, 1.0]], source="s0")
     b3094 = next(a for a in acqs if a["key"] == "rot/pgse/b3094")
-    se = dict(b3094)
-    se.update(key=SE_KEY, acquisition="pgse", label="standard error, PGSE b = 3094, 0 degrees",
-              source="se", angle_deg=0.0, rotating=False, n_rows=0, angles_deg=None, directions=None)
-    se["waveform"] = dict(b3094["waveform"])
-    acqs.append(se)
+    shf = dict(b3094)
+    shf.update(key=SPLIT_HALF_FLOOR_KEY, acquisition="pgse", label="split-half floor, PGSE b = 3094, 0 degrees",
+               source="split_half_floor", angle_deg=0.0, rotating=False, n_rows=0, angles_deg=None, directions=None)
+    shf["waveform"] = dict(b3094["waveform"])
+    acqs.append(shf)
     return acqs
 
 
@@ -242,15 +263,22 @@ def _masked_f32(arr, mask):
     return np.where(mask, np.asarray(arr, np.float64), np.nan).astype(np.float32)
 
 
-def run(layout, acquisitions, out_dir=None):
+def run(layout, acquisitions, out_dir=None, walkers=None):
     """Replay the plan ONE CLASS AT A TIME (the b-tensor class last): build the class's Measurements (one b = 0 row
     first, then the rows), call ``layout.replay(meas)``, and after each class write the partial npz to disk (so a
     memory failure on the last class loses nothing) and call ``layout.release()``. Returns ``(arrays, seconds)``:
-    the npz arrays (``mask`` plus every played acquisition's S/S0, ``fixed/s0`` the normalised b = 0 volume, and
-    ``fixed/se/pgse/b3094`` the per-voxel floor of the PGSE b3094 class replay) and the per-acquisition seconds."""
+    the npz arrays (the bool ``mask`` -- the voxels that hold walkers, ``M0 > 0`` --, the bool ``roi_mask`` -- the
+    published DiSCo mask ``layout.mask`` --, ``fixed/walkers_per_voxel`` the float32 per-voxel walker count when the
+    layout exposes the columns, plus every played acquisition's S/S0, ``fixed/s0`` the normalised b = 0 volume, and
+    ``fixed/split_half_floor/pgse/b3094`` the per-voxel split-half floor of the PGSE b3094 class replay) and the
+    per-acquisition seconds."""
     shapes = layout.shapes
-    mask = np.asarray(layout.mask, bool)
-    arrays = {"mask": mask}
+    mask = np.asarray(layout.M0) > 0                      # the voxels that hold walkers: the signal's mask
+    arrays = {"mask": mask, "roi_mask": np.asarray(layout.mask, bool)}
+    if walkers is None:
+        walkers = walkers_per_voxel(layout)
+    if walkers is not None:
+        arrays[WALKERS_KEY] = np.asarray(walkers[1], np.float64).astype(np.float32)   # 0 where a voxel holds none
     seconds = {}
     played = [a for a in acquisitions if a["waveform"]["envelope"]["decision"] == "play"]
     classes = class_order(played, shapes)
@@ -275,9 +303,9 @@ def run(layout, acquisitions, out_dir=None):
             arrays[a["key"]] = _masked_f32(arr, mask)
             seconds[a["key"]] = float(secs)
             i += n
-        if any(a["source"] == "se" and a["cls"] == cls for a in played):
-            arrays[SE_KEY] = _masked_f32(floor, mask)
-            seconds[SE_KEY] = float(secs)
+        if any(a["source"] == "split_half_floor" and a["cls"] == cls for a in played):
+            arrays[SPLIT_HALF_FLOOR_KEY] = _masked_f32(floor, mask)
+            seconds[SPLIT_HALF_FLOOR_KEY] = float(secs)
         if "fixed/s0" not in arrays:
             s0 = np.asarray(factor, np.float64)
             arrays["fixed/s0"] = _masked_f32(s0 / np.nanmax(s0), mask)     # the normalised b = 0 volume, max 1
@@ -292,26 +320,30 @@ def run(layout, acquisitions, out_dir=None):
 
 def walkers_per_voxel(layout):
     """The per-voxel walker count from the layout's own rows: the rows of positive weight per voxel (the walk's two
-    split halves per voxel), read from the layout's ``w`` and ``tiles`` columns. None when the layout passed in does
-    not expose them (its ``weights`` are per-voxel signal-weight sums, not counts)."""
+    split halves per voxel), read from the layout's ``w`` and ``tiles`` columns. Returns ``(summary, counts)``: the
+    summary dict and the per-voxel count array (the grid's shape, 0 where a voxel holds none). None when the layout
+    passed in does not expose them (its ``weights`` are per-voxel signal-weight sums, not counts)."""
     inner = getattr(layout, "layout", None)
     if inner is None:
         return None
     try:
         w = inner._column("w")                                # (n_tiles, tile): one weight per row, 0 where a tile is padded
         tiles = np.asarray(inner._column("tiles"))            # (n_tiles,): 2 * voxel + half
-        n_vox = int(np.prod(np.asarray(layout.mask).shape))
+        grid = tuple(int(x) for x in np.asarray(layout.mask).shape)
+        n_vox = int(np.prod(grid))
         if tiles.ndim != 1 or int(tiles.max()) >= 2 * n_vox:
             return None
         rows = np.zeros(len(tiles), np.int64)
         for i in range(0, len(tiles), 1 << 17):               # a chunk of tiles at a time: the column is several GB
             rows[i:i + (1 << 17)] = (np.asarray(w[i:i + (1 << 17)]) > 0).sum(1)
-        cnt = np.bincount(tiles, weights=rows, minlength=2 * n_vox).reshape(n_vox, 2).sum(1).astype(np.int64)
+        cnt = np.bincount(tiles, weights=rows, minlength=2 * n_vox).reshape(n_vox, 2).sum(1)
+        counts = cnt.reshape(grid).astype(np.int64)
         seeded = cnt[cnt > 0]
-        return {"total": int(cnt.sum()), "voxels_with_walkers": int(seeded.size), "per_voxel_min": int(seeded.min()),
-                "per_voxel_median": float(np.median(seeded)), "per_voxel_max": int(seeded.max()),
-                "how": "rows of positive weight per voxel (the walk's two split halves of a voxel together), counted from the "
-                       "layout's w and tiles columns; the statistics are over the voxels that hold walkers"}
+        summary = {"total": int(cnt.sum()), "voxels_with_walkers": int(seeded.size), "per_voxel_min": int(seeded.min()),
+                   "per_voxel_median": float(np.median(seeded)), "per_voxel_max": int(seeded.max()),
+                   "how": "rows of positive weight per voxel (the walk's two split halves of a voxel together), counted from the "
+                          "layout's w and tiles columns; the statistics are over the voxels that hold walkers"}
+        return summary, counts
     except (AttributeError, KeyError, OSError, ValueError, IndexError):
         return None
 
@@ -354,18 +386,18 @@ def _outside_entry(a):
     })
 
 
-def manifest(cfg, layout, acquisitions, seconds=None, argv=None, utc=None):
+def manifest(cfg, layout, acquisitions, seconds=None, argv=None, utc=None, walkers=None):
     """The manifest: the stand-in's keys (``stand_in`` False, no ``stand_in_note``) plus the real delivery's adds --
     per acquisition ``waveform`` (with the true as-built ``b`` at entry level), ``pack``, ``engine``,
     ``walkers_per_voxel`` (or ``not_available``), ``envelope`` (the card's ``source.envelope`` verbatim),
-    ``outside_envelope``, ``envelope_warnings``, ``not_available``, ``se_meaning``, ``made_by``, and the rotation's
-    ``axis_phantom`` = "z"."""
+    ``outside_envelope``, ``envelope_warnings``, ``not_available`` (the se key and, when the layout exposes no
+    columns, the walker count), ``split_half_floor_meaning``, ``made_by``, the bool ``mask`` (the voxels that hold
+    walkers) and ``roi_mask`` (the published DiSCo mask) entries, and the rotation's ``axis_phantom`` = "z"."""
     shapes = cfg["shapes"]
     mask = np.asarray(layout.mask)
     grid = [int(x) for x in mask.shape]
     card = layout.layout.manifest
     env = card["source"]["envelope"]
-    cert = card.get("certificate") or {}
     d = cfg["data"]
     slew_limit = env.get("slew_max")
     if slew_limit is None:
@@ -380,7 +412,7 @@ def manifest(cfg, layout, acquisitions, seconds=None, argv=None, utc=None):
             continue
         shape = [a["n_rows"]] + grid if a["rotating"] else grid
         entry = {"key": a["key"], "acquisition": a["acquisition"], "b": float(a["b"])}
-        if a["source"] == "se":
+        if a["source"] == "split_half_floor":
             entry["angle_deg"] = 0.0
         entry["shape"] = shape
         entry["waveform"] = _jsonable(a["waveform"])
@@ -392,23 +424,27 @@ def manifest(cfg, layout, acquisitions, seconds=None, argv=None, utc=None):
     for w in warnings:
         w["decision"] = "played: the specification restricts only OGSE acquisitions"
 
-    not_available = []
-    walkers = walkers_per_voxel(layout)
+    not_available = [{"what": SE_KEY, "reason": "the card states no per-voxel standard error"}]
+    if walkers is None:
+        walkers = walkers_per_voxel(layout)
     if walkers is None:
         not_available.append({"what": "walkers_per_voxel",
                               "reason": "the layout passed in exposes no per-voxel walker count through the columns this "
                                         "script reads (its weights are per-voxel signal-weight sums over the two split "
                                         "halves, not counts); no substitute is invented"})
+    else:
+        fixed.append({"key": WALKERS_KEY, "acquisition": "walkers", "b": 0, "shape": grid,
+                      "label": "walkers per voxel"})
 
-    se_meaning = (
-        f"{SE_KEY} is the per-voxel floor the layout's own reader returns with every image: dmipy-replay's time-segment "
-        "reader computes, per voxel, floor = 0.5 * max over the measurements of |S_a - S_b|, where S_a and S_b are the "
-        "voxel's signal from its two split halves of the stored walk (a voxel's rows alternate between its two split "
-        "halves; the per-voxel weight sums are (n_vox, 2)). That disagreement of the two halves of the finite walker set "
-        "is the per-voxel statement about noise from the finite number of walkers -- not a rounding figure: the word "
-        f"rounding is the card's certificate separately (err_max {cert.get('err_max')}, floor_term {cert.get('floor_term')}, "
-        f"source.floor_target, the words' budget, {card['source'].get('floor_target')}). Card: dataset {d['repo']}, layout "
-        f"{d['layout']}, revision {d['revision']}, manifest sha256 {layout.manifest_sha256}."
+    split_half_floor_meaning = (
+        f"{SPLIT_HALF_FLOOR_KEY} is the per-voxel split-half floor the layout's own reader returns with every image: "
+        "dmipy-replay's time-segment reader computes, per voxel, floor = 0.5 * max over the measurements of that class's "
+        "replay of |S_a - S_b|, where S_a and S_b are the voxel's signal from its two half-walks (the two split halves of "
+        "the stored walk; a voxel's rows alternate between its two split halves; the per-voxel weight sums are "
+        "(n_vox, 2)) -- half the absolute difference of the voxel's signal from its two half-walks, the maximum over the "
+        "measurements of that class's replay. It is not a standard error: it is the disagreement of the two half-walks of "
+        "the finite walker set, the per-voxel statement about noise from the finite number of walkers. Card: dataset "
+        f"{d['repo']}, layout {d['layout']}, revision {d['revision']}, manifest sha256 {layout.manifest_sha256}."
     )
 
     m = {
@@ -421,6 +457,7 @@ def manifest(cfg, layout, acquisitions, seconds=None, argv=None, utc=None):
         "rotating": rotating,
         "fixed": fixed,
         "mask": dict(STANDIN_MASK),
+        "roi_mask": dict(STANDIN_ROI_MASK),
         "real_delivery_adds": list(STANDIN_ADDS),
         "pack": {"dataset_repo": d["repo"], "layout": d["layout"], "revision": d["revision"],
                  "manifest_sha256": layout.manifest_sha256},
@@ -430,12 +467,12 @@ def manifest(cfg, layout, acquisitions, seconds=None, argv=None, utc=None):
         "outside_envelope": outside,
         "envelope_warnings": warnings,
         "not_available": not_available,
-        "se_meaning": se_meaning,
+        "split_half_floor_meaning": split_half_floor_meaning,
         "made_by": {"command_line": " ".join(sys.argv if argv is None else argv),
                     "utc": utc or datetime.now(timezone.utc).isoformat(timespec="seconds")},
     }
     if walkers is not None:
-        m["walkers_per_voxel"] = walkers
+        m["walkers_per_voxel"] = walkers[0]
     if seconds:
         m["replay_seconds"] = {k: float(v) for k, v in seconds.items()}
     return m
@@ -495,6 +532,7 @@ def dry_plan(cfg, envelope, acquisitions):
                       "the card's envelope states a slew limit: both the peak gradient and the slew are judged"),
         "classes_in_replay_order": class_order([a for a in acquisitions if a["n_rows"] > 0], shapes),
         "acquisitions": out_acqs,
+        "not_available": [{"what": SE_KEY, "reason": "the card states no per-voxel standard error"}],
         "outside_envelope": [_outside_entry(a) for a in acquisitions
                              if a["waveform"]["envelope"]["decision"] == "outside_envelope"],
         "envelope_warnings": [_outside_entry(a) for a in acquisitions if a["waveform"]["envelope"]["warning"]],
@@ -536,8 +574,9 @@ def main(argv=None):
     # the layout opens (and downloads) one partition per class of the config: open only the classes this run plays
     cfg = dict(cfg, shapes={name: sh for name, sh in shapes.items() if name in run_classes})
     layout = Layout.load(cfg, local=local)
-    arrays, seconds = run(layout, acquisitions, out_dir=args.out)
-    m = manifest(cfg, layout, acquisitions, seconds, argv=sys.argv if argv is None else argv)
+    walkers = walkers_per_voxel(layout)                       # read once: the w column is several GB
+    arrays, seconds = run(layout, acquisitions, out_dir=args.out, walkers=walkers)
+    m = manifest(cfg, layout, acquisitions, seconds, argv=sys.argv if argv is None else argv, walkers=walkers)
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "manifest.json"), "w") as f:
         json.dump(m, f, indent=1)

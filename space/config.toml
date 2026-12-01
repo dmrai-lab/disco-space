@@ -2,6 +2,11 @@
 
 source = "disco"                                 # space/sources/disco.py: the DiSCo phantom (demo: its layout, full: its columnar pack)
 
+# The opening tab: the turning-phantom viewer on the lab's website (stored frames from the same simulation; nothing is
+# computed for it here), shown first, before the live run. Only this Space has it (the brain Space's config has none).
+[opening]
+viewer = "https://dmipy.org/dev/studio/disco.html"
+
 [data]
 repo = "SubstrateCommons/disco-time-segments"   # the public time-segment layout of the DiSCo v2 walk
 layout = "disco"                                 # the layout's prefix in the dataset (dmipy_replay.replay.time_segments, format time_segments/2)

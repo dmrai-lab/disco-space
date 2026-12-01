@@ -1,6 +1,7 @@
 """The page's acquisition choice without a browser: DiSCo's table, a config preset, the shell rows (a stored class in
 demo mode, the row's own delta / Delta / TE in full mode), a scheme upload only in full mode; an unknown choice
 refused (no Gradio needed: the mapping lives beside the page, not in a widget)."""
+import os
 import types
 
 import numpy as np
@@ -368,3 +369,10 @@ def test_a_b_tensor_headline_reads_the_strand_voxels_by_crossing_count(monkeypat
                                 protocol=types.SimpleNamespace(n_meas=len(m.bvals)), floor=rs["A"]["floor"])
     text = A.tensor_text("A", res)
     assert "voxels the strands cross" in text and "2 directions" in text and "3+ directions" in text and "SNR 30" in text
+
+
+def test_the_opening_tab_is_the_websites_viewer_and_only_where_configured():
+    html = A.opening_html(CFG)
+    assert html is not None and CFG["opening"]["viewer"] in html and html.startswith("<iframe")
+    assert A.opening_html({}) is None and A.opening_html({"opening": {}}) is None
+    assert "opening" not in P.config(os.path.join(P.HERE, "brain.toml"))

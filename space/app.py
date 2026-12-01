@@ -682,6 +682,17 @@ def unavailable_page(title, text):
     return demo
 
 
+def opening_html(cfg):
+    """The opening tab's page, or None when the configuration has no ``[opening]`` table: the website's turning-phantom
+    viewer in a frame, with a link to open it on its own."""
+    url = ((cfg or {}).get("opening") or {}).get("viewer")
+    if not url:
+        return None
+    return (f'<iframe src="{url}" title="The DiSCo phantom in a virtual scanner" loading="eager" '
+            f'style="width:100%;height:1150px;border:0;border-radius:8px;background:#0f1218"></iframe>'
+            f'<p style="margin:.6em 0 0;font-size:.9em"><a href="{url}" target="_blank" rel="noopener">Open the viewer on its own page</a></p>')
+
+
 def build(runner=None, cfg=None):
     """The Blocks of the configured source (``cfg``, else :func:`space.pipeline.config`), or the page that says why the
     source cannot be served (:func:`unavailable_page`). ``runner`` wraps
@@ -708,6 +719,13 @@ def build(runner=None, cfg=None):
             + "\n\n**Fixed here:** " + "; ".join(d["fixed"]) + ".")
         result = gr.State(None)
         with gr.Tabs():
+            opening = opening_html(cfg)
+            if opening is not None:
+                with gr.Tab("Turn the phantom"):
+                    gr.Markdown("**Turn the phantom.** Swipe or drag across the strands to spin it; switch the pulse, the b-value and "
+                                "the effects. These views are stored frames from this Space's own simulation; nothing is computed for "
+                                "them. To run a protocol of your own, all the way to a tractogram, go to tab 1.")
+                    gr.HTML(opening)
             with gr.Tab("1 · acquisition, tissue and scanner"):
                 with gr.Row():
                     with gr.Column(scale=1):

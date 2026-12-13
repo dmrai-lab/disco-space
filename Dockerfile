@@ -1,4 +1,4 @@
-# The DiSCo Space image: python 3.11, the pinned stack (requirements.txt), the app on port 7860.
+# The DiSCo Space image: python 3.11, the hash-locked stack (requirements.lock, from requirements.txt), the app on port 7860.
 # Built by Hugging Face on every push to the Space repo (no GPU at build time: JAX compiles at first use, into
 # JAX_COMPILATION_CACHE_DIR, which lives on the Space's persistent storage when one is mounted at /data; the layout
 # dmipy-replay downloads from the Hub goes to DMIPY_REPLAY_CACHE beside it).
@@ -16,8 +16,9 @@ ENV PATH=/home/user/.local/bin:$PATH \
     MPLCONFIGDIR=/tmp/mpl
 
 WORKDIR /app
-COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir -r /app/requirements.txt
+# requirements.lock: requirements.txt resolved and hash-locked (tools/lock.sh); pip refuses any file whose sha256 is not in it
+COPY requirements.lock /app/requirements.lock
+RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir --require-hashes --no-deps -r /app/requirements.lock
 
 # the CUDA wheels' libraries, or the plugin falls back to the CPU silently
 RUN python - <<'EOF'

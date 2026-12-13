@@ -79,7 +79,8 @@ protocol bare / 3 T / 7 T and every preset.
 ```
 Dockerfile, entrypoint.sh   python:3.11-slim, the pinned stack, ldconfig for the CUDA wheels, caches on /data (self-contained)
 Dockerfile.base / .space    the same split in two: the stack as ghcr.io/dmrai-lab/disco-space (image.yml), the app on top
-requirements.txt            the pins (the released dmipy 3.0 line from PyPI)
+requirements.txt            the pins (the released dmipy 3.0 line from PyPI), the human-readable input
+requirements.lock           requirements.txt resolved with its transitive dependencies and sha256 hashes (tools/lock.sh)
 space/config.toml           the DiSCo Space: dataset + layout revision, the timing classes, DiSCo's shells, presets, tracking, the gate
 space/brain.toml            the brain Space (DISCO_CONFIG=brain.toml): the asset, the pack menu, the timing classes, presets, the GPU budget
 space/pipeline.py           replay -> noise -> reconstruction -> track -> score, plain functions with timings; the Source interface
@@ -122,7 +123,7 @@ build served in 16 s and the first DiSCo 364 request after it answered in 86 s w
 measured on the next deploy.
 
 ```bash
-pip install -r requirements.txt
+pip install --require-hashes --no-deps -r requirements.lock   # linux x86_64, python 3.11; edit requirements.txt, then tools/lock.sh
 python -m space.app                              # http://localhost:7860; the layout downloads into dmipy-replay's cache
 pytest tests/test_pipeline.py                    # CPU
 JAX_PLATFORMS=cuda XLA_FLAGS=--xla_gpu_deterministic_ops=true pytest tests/test_acceptance.py -s   # the gate, on a GPU

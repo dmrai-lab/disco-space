@@ -1,11 +1,11 @@
-# The base image: the pinned stack built once per change to requirements.txt / Dockerfile.base and pushed to
+# The base image: the pinned stack built once per change to requirements.txt / requirements.lock / Dockerfile.base and pushed to
 # ghcr.io/dmrai-lab/disco-space, tagged with the commit sha and `latest`. The package must be PUBLIC on GHCR for
 # Hugging Face to pull it (set once in the package's settings after the first push).
 name: image
 on:
   push:
     branches: [main]
-    paths: [requirements.txt, Dockerfile.base, .github/workflows/image.yml]
+    paths: [requirements.txt, requirements.lock, Dockerfile.base, .github/workflows/image.yml]
   workflow_dispatch:
 
 jobs:

@@ -1,0 +1,39 @@
+# The hash lock and the Space on it, on every pull request and push to main (free, CPU):
+#  - current: requirements.lock is what tools/lock.sh resolves from requirements.txt (an edit of the input without
+#    re-locking fails here);
+#  - smoke: the lock installed with hashes required (pip refuses a file whose sha256 is not in it), the page module
+#    imported, the layout loaded at config.toml's revision without a token, one small replay through the page's own run
+#    button (tools/smoke_pinned.py).
+name: lock
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  current:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: tools/lock.sh --check
+
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: free disk (the layout's one class is 18 GB, the stack 3 GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: install from the lock, hashes required
+        run: pip install --require-hashes --no-deps -r requirements.lock
+      - name: the Space on its pinned stack (CPU, anonymous)
+        env:
+          JAX_PLATFORMS: cpu
+        run: python tools/smoke_pinned.py

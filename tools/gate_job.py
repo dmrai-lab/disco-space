@@ -51,12 +51,18 @@ def script(repo, sha):
     return SCRIPT.replace("__REPO__", repo).replace("__SHA__", sha)
 
 
+def minutes_timeout(value):
+    if not re.fullmatch(r"[0-9]+m", value):
+        raise argparse.ArgumentTypeError("expected a timeout in minutes such as 45m")
+    return value
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True, help="the GitHub repository whose commit is tested, owner/name: no default")
     ap.add_argument("--sha", required=True, help="the full commit hash to test: no default")
     ap.add_argument("--flavor", default="l4x1")
-    ap.add_argument("--timeout", default="45m")
+    ap.add_argument("--timeout", default="45m", type=minutes_timeout)
     a = ap.parse_args(argv)
     body = script(a.repo, a.sha)
     from huggingface_hub import HfApi, get_token

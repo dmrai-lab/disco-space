@@ -64,7 +64,9 @@ protocol bare / 3 T / 7 T and every preset.
 
 ```
 requirements-zero.txt      the pins (the released dmipy 3.0 line from PyPI), the human-readable input
-requirements-zero.lock      requirements-zero.txt resolved with its transitive dependencies and sha256 hashes (tools/lock.sh); Python 3.10, the ONLY stack: the deploy stages it as the Space's requirements.txt, the CPU tests and the acceptance job install it
+requirements-zero.lock      the hash-locked Python 3.10 Space stack used by deploy, acceptance and CPU tests
+requirements-tools.txt      additional dependencies for the brain asset and parcellation builders
+requirements-tools.lock     hash-locked builder dependencies installed alongside the Space stack for CPU tests
 tests/fixtures/             the CI smoke's 28 KB fixture layout, its sha256 and stored answer (tools/build_fixture_layout.py makes all three; never published)
 space/config.toml           the DiSCo Space: dataset + layout revision, the timing classes, DiSCo's shells, presets, tracking, the gate
 space/brain.toml            the brain Space (DISCO_CONFIG=brain.toml): the asset, the pack menu, the timing classes, presets, the GPU budget
@@ -94,6 +96,7 @@ run by `.github/workflows/deploy.yml` on a tag after the zero smoke and the acce
 hashes (pip checks hashes by itself when a line carries one). The acceptance Job installs the same lock verbatim (hashes
 required) into a plain Python 3.10 image and runs the acceptance query through `space.app.run_pipeline` on the torch
 backend, so the gate tests what ships; there is no staging Space and nothing here builds a Docker image.
+The acceptance workflow uses a 45-minute Job timeout. A manual run can set `timeout` to a number of minutes such as `60m`.
 
 **Storage.** Both Spaces download the layout from the dataset at the config's pinned revision when their container
 starts, with the Hub library's `snapshot_download` (a large file in parallel pieces; dmipy-replay's own client fetches one
@@ -107,11 +110,14 @@ build served in 16 s and the first DiSCo 364 request after it answered in 86 s w
 measured on the next deploy.
 
 ```bash
-pip install --require-hashes --no-deps -r requirements-zero.lock   # linux x86_64, python 3.10; edit requirements-zero.txt, then tools/lock.sh
+pip install --require-hashes --no-deps -r requirements-zero.lock   # Linux x86_64, Python 3.10
 python -m space.app                              # http://localhost:7860; the layout downloads into dmipy-replay's cache
 pytest tests/test_pipeline.py                    # CPU
 DISCO_GATE=1 DISCO_BACKEND=torch pytest tests/test_acceptance.py -s   # the gate, on a GPU
 ```
+
+For asset building, install both locks with `pip install --require-hashes --no-deps -r requirements-zero.lock -r requirements-tools.lock`.
+Run `tools/lock.sh` after changing either input, and `tools/lock.sh --check` to verify both locks.
 
 **Determinism.** The JAX backend run with `XLA_FLAGS=--xla_gpu_deterministic_ops=true` (the earlier Docker image set it): without it
 the GPU scatter-add of the replay differs between runs by up to 5e-7 on the normalised signal, which the CSD

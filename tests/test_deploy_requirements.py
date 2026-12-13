@@ -70,7 +70,8 @@ def test_main_stages_the_lock_as_requirements_txt(tmp_path, monkeypatch):
         def __init__(self, *a, **k): pass
         def upload_folder(self, folder_path, **kw):
             seen["requirements"] = open(os.path.join(folder_path, "requirements.txt")).read()
-            seen["files"] = sorted(os.listdir(folder_path))
+            seen["root_files"] = os.listdir(folder_path)
+            seen["files"] = {name for _, _, files in os.walk(folder_path) for name in files}
             seen["delete"] = kw["delete_patterns"]
             class Info: commit_url = "stub"
             return Info()
@@ -81,6 +82,9 @@ def test_main_stages_the_lock_as_requirements_txt(tmp_path, monkeypatch):
             return R()
     monkeypatch.setattr(huggingface_hub, "HfApi", Api)
     monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
     _deploy().main(["--zero", "--space", "rfick/disco-replay", "--sha", "0" * 40])
     assert seen["requirements"] == open(os.path.join(ROOT, "requirements-zero.lock")).read()
-    assert "requirements-zero.lock" not in seen["files"] and "requirements.txt" in seen["files"]
+    assert "requirements.txt" in seen["root_files"]
+    assert {"requirements-zero.lock", "requirements-tools.lock", "requirements-tools.txt"}.isdisjoint(seen["files"])
+    assert "dipy" not in _pins(seen["requirements"])

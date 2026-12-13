@@ -1,6 +1,5 @@
 # The hash locks and the Space on them, on every pull request and push to main (free, CPU):
-#  - current: requirements-zero.lock is what tools/lock.sh resolves from requirements-zero.txt (an edit of the input
-#    without re-locking fails here);
+#  - current: tools/lock.sh checks the ZeroGPU and asset builder locks against their inputs;
 #  - zero: the ZeroGPU Space's lock (Python 3.10, torch) installed with hashes required (pip refuses a file whose sha256
 #    is not in it), the page module imported, ONE query replayed through the page's own run button on the committed
 #    fixture layout (tests/fixtures/: 28 KB, made by tools/build_fixture_layout.py, not the 55 GB layout) and its answer

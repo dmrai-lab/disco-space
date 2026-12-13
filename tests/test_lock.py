@@ -1,6 +1,4 @@
-"""requirements-zero.lock is the hash-locked resolution of requirements-zero.txt (the ZeroGPU Space, Python 3.10;
-tools/lock.sh), the only stack. The full re-resolution runs in CI (lock.yml, ``tools/lock.sh --check``);
-these are its offline counterpart and the install's refusal."""
+"""Check the ZeroGPU and asset builder locks. CI also re-resolves both via ``tools/lock.sh --check``."""
 import os
 import re
 import subprocess
@@ -13,9 +11,9 @@ from packaging.utils import canonicalize_name
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-#: (the input, its lock, the Python the lock is for): the one stack
-LOCKS = [("requirements-zero.txt", "requirements-zero.lock", "3.10")]
-ZERO = LOCKS[0]
+ZERO = ("requirements-zero.txt", "requirements-zero.lock", "3.10")
+TOOLS = ("requirements-tools.txt", "requirements-tools.lock", "3.10")
+LOCKS = [ZERO, TOOLS]
 
 
 def read_lock(path=None):
@@ -66,21 +64,31 @@ def test_every_requirements_file_has_its_lock():
 @pytest.mark.parametrize("inp,lock,python", LOCKS)
 def test_every_locked_distribution_is_pinned_exactly_with_its_hashes(inp, lock, python):
     locked = read_lock(os.path.join(ROOT, lock))
-    assert len(locked) > 50
-    assert [n for n, (v, h) in locked.items() if not h] == []
+    assert locked
+    if lock == ZERO[1]:
+        assert len(locked) > 50
+    assert [n for n, (_, hashes) in locked.items()
+            if not hashes or not all(re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes)] == []
 
 
 @pytest.mark.parametrize("inp,lock,python", LOCKS)
 def test_the_lock_satisfies_every_requirement_of_the_input(inp, lock, python):
     reqs = read_input(os.path.join(ROOT, inp), python)
-    assert len(reqs) > 10
+    assert reqs
+    if inp == ZERO[0]:
+        assert len(reqs) > 10
     assert unlocked(reqs, read_lock(os.path.join(ROOT, lock))) == []
 
 
-@pytest.mark.parametrize("inp,lock,python,floating", [LOCKS[0] + ("torch",)])
+def test_asset_builder_dependencies_and_shared_dependencies_have_separate_locks():
+    tools = read_lock(os.path.join(ROOT, TOOLS[1]))
+    assert {"dipy", "cvxpy"} <= tools.keys()
+    assert tools.keys().isdisjoint(read_lock())
+
+
+@pytest.mark.parametrize("inp,lock,python,floating", [ZERO + ("torch",), TOOLS + ("dipy",)])
 def test_a_floating_pin_edited_without_re_locking_is_caught(inp, lock, python, floating):
-    """The plant: the input's floor of one formerly floating package (torch) is
-    raised past its locked version."""
+    """The plant raises an input's version floor past its locked version."""
     locked = read_lock(os.path.join(ROOT, lock))
     reqs = read_input(os.path.join(ROOT, inp), python)
     assert [r.name for r in reqs if r.name == floating], f"{floating} is in {inp}"

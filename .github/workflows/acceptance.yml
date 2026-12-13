@@ -7,7 +7,13 @@
 name: acceptance
 on:
   workflow_call: {}
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      timeout:
+        description: Hugging Face Job timeout in minutes (for example 45m)
+        type: string
+        required: true
+        default: "45m"
 
 concurrency:
   group: acceptance-l4
@@ -25,6 +31,7 @@ jobs:
       - name: the acceptance test on an L4 Job
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GATE_TIMEOUT: ${{ inputs.timeout || '45m' }}
         run: |
           test -n "$HF_TOKEN" || { echo "no HF_TOKEN secret: the acceptance test cannot run"; exit 1; }
-          python tools/gate_job.py --repo ${{ github.repository }} --sha ${{ github.sha }}
+          python tools/gate_job.py --repo ${{ github.repository }} --sha ${{ github.sha }} --timeout "$GATE_TIMEOUT"

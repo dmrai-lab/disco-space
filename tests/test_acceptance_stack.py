@@ -5,7 +5,10 @@ import importlib.util
 import os
 import re
 import subprocess
+import sys
+from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -62,11 +65,69 @@ def test_the_acceptance_query_goes_through_the_pages_entry_on_the_torch_backend(
     assert "A.run_pipeline(A.compute" in text and 'P.backend(CFG) == "torch"' in text
 
 
+def _workflow(name):
+    return yaml.load(Path(ROOT, ".github", "workflows", name).read_text(), Loader=yaml.BaseLoader)
+
+
 def test_the_other_workflows_install_the_same_lock():
     for name in ("tests.yml", "lock.yml", "deploy.yml"):
-        text = open(os.path.join(ROOT, ".github", "workflows", name)).read()
+        text = Path(ROOT, ".github", "workflows", name).read_text()
         assert "requirements-zero.lock" in text, name
         assert not re.search(r"requirements\.(txt|lock)", text), name
+
+
+@pytest.mark.parametrize("workflow,job,locks", [
+    ("tests.yml", "cpu", ["requirements-zero.lock", "requirements-tools.lock"]),
+    ("lock.yml", "zero", ["requirements-zero.lock"]),
+    ("deploy.yml", "zero-smoke", ["requirements-zero.lock"]),
+])
+def test_workflows_install_the_expected_locks_with_hashes(workflow, job, locks):
+    steps = _workflow(workflow)["jobs"][job]["steps"]
+    installs = [line for step in steps for line in _installs(step.get("run", "")) if " -r " in line]
+    (install,) = installs
+    assert "--require-hashes" in install.split()
+    assert re.findall(r" -r (\S+)", install) == locks
+
+
+@pytest.mark.parametrize("timeout,expected", [("75m", "75m"), (None, "45m"), ("1h", None)])
+def test_acceptance_workflow_passes_a_valid_timeout_and_refuses_a_bad_one(tmp_path, timeout, expected):
+    workflow = _workflow("acceptance.yml")
+    triggers = workflow["on"]
+    definition = triggers["workflow_dispatch"]["inputs"]["timeout"]
+    assert definition["type"] == "string" and definition["default"] == "45m"
+    assert triggers["workflow_call"] == {}
+    (step,) = [step for step in workflow["jobs"]["l4"]["steps"] if "tools/gate_job.py" in step.get("run", "")]
+    assert step["env"]["GATE_TIMEOUT"] == "${{ inputs.timeout || '45m' }}"
+    (tmp_path / "huggingface_hub.py").write_text('''
+from types import SimpleNamespace
+
+def get_token():
+    raise AssertionError("the workflow supplies a token")
+
+class HfApi:
+    def __init__(self, *, token):
+        pass
+
+    def run_job(self, *, timeout, **kwargs):
+        print(f"submitted timeout={timeout}")
+        return SimpleNamespace(id="stub")
+
+    def wait_for_job(self, *args, **kwargs):
+        return SimpleNamespace(status=SimpleNamespace(stage="COMPLETED"))
+
+    def fetch_job_logs(self, **kwargs):
+        return ["=== GATE PASSED"]
+''')
+    env = dict(os.environ, HF_TOKEN="stub", GATE_TIMEOUT=timeout or definition["default"],
+               PATH=f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}", PYTHONPATH=str(tmp_path))
+    command = step["run"].replace("${{ github.repository }}", "o/r").replace("${{ github.sha }}", SHA)
+    result = subprocess.run(["bash", "-e", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True)
+    if expected is None:
+        assert result.returncode == 2 and "--timeout: expected a timeout in minutes" in result.stderr
+        assert "submitted timeout=" not in result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert f"submitted timeout={expected}\n" in result.stdout
 
 
 def test_no_docker_variant_and_no_staging_space_is_named_anywhere():

@@ -8,8 +8,15 @@ layout's packed words are streamed to the device a chunk at a time inside every 
 survives between calls),
 deterministic algorithms are on and TF32 off inside the call. The source's data come from the Hub at the config's
 revision, downloaded once when the container starts (the parent process loads it before the page serves; the forked
-GPU worker inherits it). ``spaces`` must be imported before torch."""
+GPU worker inherits it). ``spaces`` must be imported before torch. The page's process has one math thread (OMP / MKL / OpenBLAS = 1 in the
+environment before numpy or torch load, ``torch.set_num_threads(1)`` after) and runs no torch op before the fork."""
 import os
+
+# The page's process runs no torch or BLAS compute (the GPU worker, forked per call, does): no intra-op pool may exist in it,
+# because a pool's threads in the parent are what a forked child's first torch op can deadlock on. These are the entry's
+# first statements, before anything imports numpy or torch (tests/test_entry_threads.py pins their place).
+for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+    os.environ[_var] = "1"
 
 from space.forking import configure_fork_parent
 
@@ -24,6 +31,8 @@ cap_affinity()                                          # and the CPUs the proce
 
 import spaces                                           # noqa: E402  (before torch, as ZeroGPU requires)
 import torch                                            # noqa: E402
+
+torch.set_num_threads(1)                                # no intra-op pool in the page's process (the worker's work is on the card)
 
 from space import app as A                              # noqa: E402
 

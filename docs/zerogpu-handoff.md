@@ -40,3 +40,18 @@ multithreaded ... deadlock`, because the page's process had imported JAX before 
 - On PyPI, 0.53.0 (2026-11-20) is the newest release (checked 2026-12-13): no newer release exists to change `allow()`.
   In 0.53.0 the refusal is unchanged in kind: `allow()` asserts the pool's answer is 200 and the worker returns the
   `AssertionError`, so the retry above is the app's remedy at any release.
+
+## No intra-op pool and no torch op in the page's process
+
+Gradio and `spaces` run threads of their own, so the page's process cannot be held to "no threads". What it keeps is:
+no intra-op pool and no torch or BLAS compute in the parent. A forked worker's first torch op (`torch.zeros` in the replay)
+hung on the pool the parent had started, in the repeated query on the pool.
+
+- `app.py`'s first statements set `OMP_NUM_THREADS`, `MKL_NUM_THREADS` and `OPENBLAS_NUM_THREADS` to 1, before numpy or torch is
+  imported, and `torch.set_num_threads(1)` follows the torch import. The worker's work is on the card and loses nothing.
+  `tests/test_entry_threads.py` pins the order and that importing the entry leaves `torch.get_num_threads() == 1`.
+- `tests/test_page_runs_no_torch_op.py` runs the page's whole non-GPU path (load, build, `prepare_runs`, the drawing and files
+  after a call, the redraws, the ground-truth tab) through four identical calls with the tensor-creating ops of `torch`
+  raising `page_ran_torch_op` in the page's process; the forked worker restores them first.
+- The hosted acceptance (`tests/test_acceptance.py`, on the L4 Job) makes four identical calls through the entry in one
+  session (`tools/hosted_four_calls.py`) and requires four identical answers.

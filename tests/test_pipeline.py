@@ -477,7 +477,7 @@ def test_a_tractogram_writes_to_tck_and_reads_back(tmp_path):
 
 def test_the_csd_runs_on_the_configured_backend_alone(monkeypatch):
     """The FOD field (the response estimate and the fit) runs on the backend it is given: on ``jax`` nothing reaches
-    for PyTorch, which the Docker Space does not install."""
+    for PyTorch, which the JAX stack does not install."""
     import sys
     monkeypatch.setitem(sys.modules, "torch", None)            # any import of torch now fails
     p = P.Protocol((P.Shell("d12-D24", 1000, 30),))

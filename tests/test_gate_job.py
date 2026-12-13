@@ -18,6 +18,6 @@ def test_the_job_script_sets_every_variable_the_acceptance_tests_are_gated_on():
     with open(os.path.join(ROOT, "tests", "test_acceptance.py")) as f:
         gates = re.findall(r'skipif\(\s*not os\.environ\.get\("(\w+)"\)', f.read())
     assert gates, "the acceptance tests are gated on a variable"
-    script = _gate_job().SCRIPT
+    script = _gate_job().script("o/r", "0" * 40)
     for name in gates:
         assert re.search(rf"(^|\s){name}=1(\s|$)", script), f"the job script does not set {name}=1"

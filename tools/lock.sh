@@ -1,29 +1,24 @@
 #!/bin/bash
-# The hash-locked stacks of the two Spaces, each input resolved with uv into its own lock, every distribution with its
-# sha256, for the Space's own Python and platform (linux x86_64, glibc >= 2.28):
+# The hash-locked stack of the ZeroGPU Space (torch), Python 3.10 (the ZeroGPU image's Python; its README python_version is
+# ignored), resolved with uv from requirements-zero.txt into requirements-zero.lock, every distribution with its sha256, for
+# linux x86_64 (glibc >= 2.28). It is the only stack: the deploy stages it as the Space's requirements.txt (pip enters
+# hash-checking mode by itself when a requirement line carries a --hash), the CPU tests and the zero smoke install it, and the
+# acceptance job installs it verbatim.
 #
-#     requirements.txt       -> requirements.lock        the Docker Space (jax[cuda12]), Python 3.11
-#     requirements-zero.txt  -> requirements-zero.lock   the ZeroGPU Space (torch), Python 3.10 (the ZeroGPU image's
-#                                                        Python; its README python_version is ignored)
-#
-# The images install from requirements.lock with `pip install --require-hashes`. The ZeroGPU Space installs the file
-# its deploy stages as requirements.txt; pip enters hash-checking mode by itself when a requirement line carries a
-# --hash, so staging requirements-zero.lock there makes that install hash-checked too.
-#
-#     tools/lock.sh           re-resolve both (the pins already in a lock are kept where its input still allows them,
-#                             so only an edited requirement moves a version) and write the locks
-#     tools/lock.sh --check   re-resolve both into scratch files and fail when either differs from its lock: the lock
-#                             is not current with its input (someone edited the input without re-locking)
-#     tools/lock.sh --upgrade re-resolve every package to the newest version the inputs allow
+#     tools/lock.sh           re-resolve (the pins already in the lock are kept where the input still allows them, so only
+#                             an edited requirement moves a version) and write the lock
+#     tools/lock.sh --check   re-resolve into a scratch file and fail when it differs from the lock: the lock is not
+#                             current with its input (someone edited the input without re-locking)
+#     tools/lock.sh --upgrade re-resolve every package to the newest version the input allows
 #
 # Needs uv (https://docs.astral.sh/uv/), $UV to name it if it is not `uv` on the PATH. The lock tool's version is
 # recorded in each lock's header.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 UV="${UV:-uv}"
-INPUTS=(requirements.txt requirements-zero.txt)
+INPUTS=(requirements-zero.txt)
 pyver() {   # pyver INPUT: the Python the input's Space runs
-  case "$1" in requirements-zero.txt) echo 3.10 ;; *) echo 3.11 ;; esac
+  case "$1" in requirements-zero.txt) echo 3.10 ;; *) echo "no Python known for $1" >&2; return 1 ;; esac
 }
 lock_of() { echo "${1%.txt}.lock"; }
 resolve() {   # resolve() INPUT OUT [extra uv flags]

@@ -1,9 +1,8 @@
 # Deploy. The target is named here and tools/deploy.py has no default (--space is required):
 #  - a tag `v*` runs the zero smoke (the Space's pinned stack, one query on the committed fixture layout) and the acceptance
-#    test (acceptance.yml, an L4 Job on the staging Space) on that commit and, when both pass, deploys the commit to the demo,
+#    test (acceptance.yml, an L4 Job on the same lock) on that commit and, when both pass, deploys the commit to the demo,
 #    the ZeroGPU Space rfick/disco-replay (`--zero`);
-#  - nothing else is deployed from here: the demo is the only release target (the staging Space the acceptance test runs on
-#    is deployed by acceptance.yml, for the test only).
+#  - nothing else is deployed from here: the demo is the only release target, and no workflow deploys anything else.
 # Needs the repository secret HF_TOKEN (write access to the Space).
 name: deploy
 on:

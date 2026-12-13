@@ -19,7 +19,6 @@
 The one network read is the ground truth's strand file (``[data] strands``, CC BY 4.0), at the revision the config pins.
 
     JAX_PLATFORMS=cpu DISCO_BACKEND=torch python tools/smoke_pinned.py [--lock requirements-zero.lock] [--expected FILE]
-    python tools/smoke_pinned.py --lock requirements.lock --versions-only
 """
 import argparse
 import contextlib

@@ -3,12 +3,10 @@ source commit.
 
     HF_TOKEN=... python tools/deploy.py --space <owner/name> [--sha <git sha>] [--zero] [--config brain.toml]
 
-``--space`` is required: there is no default target (a default would one day push the Docker build into the ZeroGPU
-Space or the reverse). The demo, ``rfick/disco-replay``, is a ZeroGPU Space (``--zero``, the Gradio SDK; Hugging Face
+``--space`` is required: there is no default target (a default would one day push the demo's files to the wrong Space). The demo, ``rfick/disco-replay``, is a ZeroGPU Space (``--zero``, the Gradio SDK; Hugging Face
 installs the staged ``requirements.txt``, which is the hash-locked ``requirements-zero.lock``: :func:`zero_requirements`).
-The one Docker Space left is the staging Space the acceptance test runs on (:data:`ACCEPTANCE_SPACES`, deployed without
-``--zero`` by acceptance.yml, never a release target). The kinds are told apart by name: a ``--zero`` deploy refuses the
-staging Space and a Docker deploy refuses a ZeroGPU one.
+Every Space is a ZeroGPU Space: there is no other deployment (the acceptance test runs on the release's own stack,
+acceptance.yml, and deploys nothing). A deploy without ``--zero`` is refused.
 
 ``--config`` names the configuration the Space serves (a file in ``space/``; ``config.toml``, the DiSCo Space, by
 default): the deploy sets the Space variable ``DISCO_CONFIG`` to it (and removes it for the default), and a ZeroGPU
@@ -25,21 +23,19 @@ import shutil
 import subprocess
 import tempfile
 
-# The deploy targets, by kind. The demo and the brain Space are ZeroGPU Spaces (deployed with --zero); the staging Space the
-# acceptance test runs on (an L4 Job needs the Docker image) is a Docker Space (deployed without it) and no release target.
+# The deploy targets: the demo and the brain Space, both ZeroGPU Spaces (deployed with --zero).
 ZERO_SPACES = ("rfick/disco-replay", "rfick/brain-zero")
-ACCEPTANCE_SPACES = ("rfick/disco-staging",)
 
 
 def check_target(space, zero):
-    """Refuses a deploy whose kind does not fit the Space: ``--zero`` onto a Docker Space, or the Docker build onto a ZeroGPU one."""
-    if zero and space in ACCEPTANCE_SPACES:
-        raise SystemExit(f"{space} is a Docker Space: --zero (the ZeroGPU deployment) must not target it")
-    if not zero and space in ZERO_SPACES:
-        raise SystemExit(f"{space} is a ZeroGPU Space: it is deployed with --zero, the Docker build must not target it")
+    """Refuses a deploy that is not the ZeroGPU deployment (``--zero``) onto a ZeroGPU Space."""
+    if not zero:
+        raise SystemExit(f"{space}: only the ZeroGPU deployment exists, deploy with --zero")
+    if space not in ZERO_SPACES:
+        raise SystemExit(f"{space} is not a ZeroGPU Space of this repository ({', '.join(ZERO_SPACES)})")
 
 
-IGNORE = [".git/*", "__pycache__/*", "*.pyc", ".github/*", ".pytest_cache/*", ".gitignore", "gate.json"]   # tests and tools go too: the gate job runs on the Space's own files
+IGNORE = [".git/*", "__pycache__/*", "*.pyc", ".github/*", ".pytest_cache/*", ".gitignore", "gate.json"]   # tests and tools go too (the Space ships what the acceptance job ran)
 
 
 def retire_bucket(api, space):
@@ -105,7 +101,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--space", required=True, help="the Space to deploy to, owner/name: no default")
     ap.add_argument("--sha", default=None)
-    ap.add_argument("--zero", action="store_true", help="the ZeroGPU (Gradio SDK) deployment: README-zero.md, requirements-zero.lock as requirements.txt, app.py")
+    ap.add_argument("--zero", action="store_true", help="the ZeroGPU (Gradio SDK) deployment, the only one: README-zero.md, requirements-zero.lock as requirements.txt, app.py")
     ap.add_argument("--config", default=os.environ.get("DISCO_CONFIG", DEFAULT_CONFIG), help="the configuration in space/ the Space serves (DISCO_CONFIG)")
     a = ap.parse_args(argv)
     check_target(a.space, a.zero)
@@ -115,23 +111,19 @@ def main(argv=None):
     sha = a.sha or subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     from huggingface_hub import HfApi
     api = HfApi(token=os.environ.get("HF_TOKEN") or None)
-    folder = root; staged = None
-    if a.zero:
-        staged = tempfile.mkdtemp(prefix="disco-zero-")
-        for name in ("space", "data", "tests", "tools"):
-            shutil.copytree(os.path.join(root, name), os.path.join(staged, name), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        for name in ("app.py", "pyproject.toml"):
-            shutil.copy(os.path.join(root, name), staged)
-        shutil.copy(os.path.join(root, readme_for(a.config)), os.path.join(staged, "README.md"))
-        with open(os.path.join(staged, "requirements.txt"), "w") as f:
-            f.write(zero_requirements(root, a.config))
-        folder = staged
+    staged = tempfile.mkdtemp(prefix="disco-zero-")
+    for name in ("space", "data", "tests", "tools"):
+        shutil.copytree(os.path.join(root, name), os.path.join(staged, name), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    for name in ("app.py", "pyproject.toml"):
+        shutil.copy(os.path.join(root, name), staged)
+    shutil.copy(os.path.join(root, readme_for(a.config)), os.path.join(staged, "README.md"))
+    with open(os.path.join(staged, "requirements.txt"), "w") as f:
+        f.write(zero_requirements(root, a.config))
+    folder = staged
     info = api.upload_folder(folder_path=folder, repo_id=a.space, repo_type="space", ignore_patterns=IGNORE,
-                             delete_patterns=["Dockerfile", "Dockerfile.base", "Dockerfile.space", "entrypoint.sh", "README-*zero.md", "requirements-*zero.txt", "requirements-*zero.lock"] if a.zero
-                             else ["Dockerfile.base", "Dockerfile.space"],
+                             delete_patterns=["README-*zero.md", "requirements-*zero.txt", "requirements-*zero.lock"],
                              commit_message=f"disco-space {sha[:12]}" + (f", {a.config}" if a.config != DEFAULT_CONFIG else ""))
-    if staged:
-        shutil.rmtree(staged)
+    shutil.rmtree(staged)
     set_config(api, a.space, a.config)
     retire_bucket(api, a.space)
     print(info.commit_url)

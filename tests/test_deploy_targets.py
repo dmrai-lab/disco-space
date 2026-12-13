@@ -1,6 +1,6 @@
-"""The deploy targets are named, never defaulted: ``tools/deploy.py`` refuses to run without ``--space``, a ``--zero`` deploy
-never targets the staging Docker Space (nor the Docker build a ZeroGPU one), and ``deploy.yml`` has ONE target: the demo,
-``--zero``, on a tag behind the zero smoke and the acceptance test. The Docker Space ``rfick/disco`` is no target at all."""
+"""The deploy targets are named, never defaulted: ``tools/deploy.py`` refuses to run without ``--space``, deploys only with
+``--zero`` onto a ZeroGPU Space of this repository, and ``deploy.yml`` has ONE target: the demo, ``--zero``, on a tag behind
+the zero smoke and the acceptance test. No workflow deploys anything else."""
 import hashlib
 import importlib.util
 import json
@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPACES = os.path.join(ROOT, "tests", "fixtures", "spaces.json")
 # The lab's list of demo Spaces, copied from the file it is kept in (spaces.json: rfick/disco-replay is the one marked required).
 SPACES_SHA256 = "2c01602d7e6bd8971c1789f428364a481034229f573d250ea646b8e870a51334"
-STAGING_SPACE = "rfick/disco-staging"            # the acceptance test's Space: a Docker Space, no release target
+OTHER_SPACE = "rfick/not-ours"
 RETIRED_DOCKER_SPACE = "rfick/disco"
 
 
@@ -67,36 +67,32 @@ def test_deploy_without_space_refuses_by_name(capsys):
 
 
 def test_deploy_has_no_space_default_and_no_environment_fallback(monkeypatch, capsys):
-    monkeypatch.setenv("DISCO_SPACE", STAGING_SPACE)
+    monkeypatch.setenv("DISCO_SPACE", OTHER_SPACE)
     with pytest.raises(SystemExit):
         _deploy().main([])
     assert "--space" in capsys.readouterr().err
 
 
-def test_a_zero_deploy_never_targets_the_docker_space_and_the_reverse():
+def test_only_a_zero_deploy_onto_a_zero_space_is_accepted():
     d = _deploy()
-    for docker in d.ACCEPTANCE_SPACES:
-        with pytest.raises(SystemExit, match="Docker Space"):
-            d.check_target(docker, zero=True)
     for zero in d.ZERO_SPACES:
-        with pytest.raises(SystemExit, match="ZeroGPU Space"):
+        with pytest.raises(SystemExit, match="only the ZeroGPU deployment"):
             d.check_target(zero, zero=False)
-    d.check_target("rfick/disco-replay", zero=True)
-    d.check_target(STAGING_SPACE, zero=False)
+        d.check_target(zero, zero=True)
+    with pytest.raises(SystemExit, match="not a ZeroGPU Space"):
+        d.check_target(OTHER_SPACE, zero=True)
+    assert RETIRED_DOCKER_SPACE not in d.ZERO_SPACES
 
 
-def test_the_required_demo_space_is_a_zero_target_and_the_staging_space_is_not():
-    d = _deploy()
-    assert _required_space()[0] in d.ZERO_SPACES
-    assert STAGING_SPACE in d.ACCEPTANCE_SPACES and STAGING_SPACE not in d.ZERO_SPACES
-    assert not hasattr(d, "DOCKER_SPACES") and RETIRED_DOCKER_SPACE not in d.ACCEPTANCE_SPACES + d.ZERO_SPACES
+def test_the_required_demo_space_is_a_zero_target():
+    assert _required_space()[0] in _deploy().ZERO_SPACES
 
 
 def test_main_refuses_a_mismatched_target_before_anything_else(capsys):
     d = _deploy()
-    with pytest.raises(SystemExit, match="Docker Space"):
-        d.main(["--zero", "--space", STAGING_SPACE])
-    with pytest.raises(SystemExit, match="ZeroGPU Space"):
+    with pytest.raises(SystemExit, match="not a ZeroGPU Space"):
+        d.main(["--zero", "--space", OTHER_SPACE])
+    with pytest.raises(SystemExit, match="only the ZeroGPU deployment"):
         d.main(["--space", "rfick/disco-replay"])
 
 
@@ -118,14 +114,13 @@ def test_the_only_deploy_target_is_the_required_space_with_zero():
     assert re.search(r"--zero\b", cmd) and re.search(rf"--space {re.escape(_required_space()[0])}(\s|$)", cmd), cmd
     assert "docker" not in wf["jobs"]
     assert RETIRED_DOCKER_SPACE not in re.findall(r"rfick/[\w-]+", json.dumps(wf))
-    assert not os.path.exists(os.path.join(ROOT, "Dockerfile.space")) and not os.path.exists(os.path.join(ROOT, "tools", "image.yml"))
+    assert not os.path.exists(os.path.join(ROOT, "tools", "image.yml"))
 
 
-def test_the_staging_space_is_deployed_by_the_acceptance_workflow_only_and_never_with_zero():
+def test_the_acceptance_workflow_deploys_nothing():
     with open(os.path.join(ROOT, ".github", "workflows", "acceptance.yml")) as f:
         acc = yaml.safe_load(f)
-    (cmd,) = _deploy_commands(acc["jobs"]["l4"])
-    assert "--zero" not in cmd and '--space "$STAGING"' in cmd, cmd
+    assert _deploy_commands(acc["jobs"]["l4"]) == []
 
 
 def test_every_deploy_call_in_the_workflows_names_its_space():

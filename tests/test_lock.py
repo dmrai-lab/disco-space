@@ -1,6 +1,5 @@
-"""requirements.lock is the hash-locked resolution of requirements.txt (the Docker Space, Python 3.11) and
-requirements-zero.lock that of requirements-zero.txt (the ZeroGPU Space, Python 3.10) (tools/lock.sh), and the images
-install from the first with the hashes required. The full re-resolution runs in CI (lock.yml, ``tools/lock.sh --check``);
+"""requirements-zero.lock is the hash-locked resolution of requirements-zero.txt (the ZeroGPU Space, Python 3.10;
+tools/lock.sh), the only stack. The full re-resolution runs in CI (lock.yml, ``tools/lock.sh --check``);
 these are its offline counterpart and the install's refusal."""
 import os
 import re
@@ -14,15 +13,15 @@ from packaging.utils import canonicalize_name
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-#: (the input, its lock, the Python the lock is for): the two Spaces
-LOCKS = [("requirements.txt", "requirements.lock", "3.11"), ("requirements-zero.txt", "requirements-zero.lock", "3.10")]
-ZERO = LOCKS[1]
+#: (the input, its lock, the Python the lock is for): the one stack
+LOCKS = [("requirements-zero.txt", "requirements-zero.lock", "3.10")]
+ZERO = LOCKS[0]
 
 
 def read_lock(path=None):
     """{canonical name: (version, [sha256, ...])} of the lock."""
     out, name = {}, None
-    for line in open(path or os.path.join(ROOT, "requirements.lock")):
+    for line in open(path or os.path.join(ROOT, ZERO[1])):
         m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+?)(?: \\)?$", line.rstrip())
         if m:
             name = canonicalize_name(m.group(1)); out[name] = (m.group(2), [])
@@ -36,7 +35,7 @@ def read_lock(path=None):
 def read_input(path=None, python="3.11"):
     """The requirements of an input file that apply on ``python`` (a line whose marker is false there is not one)."""
     reqs = []
-    for line in open(path or os.path.join(ROOT, "requirements.txt")):
+    for line in open(path or os.path.join(ROOT, ZERO[0])):
         line = line.split("#")[0].strip()
         if line:
             r = Requirement(line)
@@ -78,9 +77,9 @@ def test_the_lock_satisfies_every_requirement_of_the_input(inp, lock, python):
     assert unlocked(reqs, read_lock(os.path.join(ROOT, lock))) == []
 
 
-@pytest.mark.parametrize("inp,lock,python,floating", [LOCKS[0] + ("requests",), LOCKS[1] + ("torch",)])
+@pytest.mark.parametrize("inp,lock,python,floating", [LOCKS[0] + ("torch",)])
 def test_a_floating_pin_edited_without_re_locking_is_caught(inp, lock, python, floating):
-    """The plant: the input's floor of one formerly floating package (the Docker one's requests, the zero one's torch) is
+    """The plant: the input's floor of one formerly floating package (torch) is
     raised past its locked version."""
     locked = read_lock(os.path.join(ROOT, lock))
     reqs = read_input(os.path.join(ROOT, inp), python)
@@ -97,13 +96,6 @@ def test_the_zero_lock_is_for_python_310_and_holds_the_torch_stack():
         assert name in locked, name
     assert locked["gradio"][0] == "6.28.0" and locked["dmipy-replay"][0] == "0.2.0"
     assert "--python-version" in open(os.path.join(ROOT, "tools", "lock.sh")).read()
-
-
-def test_the_image_installs_from_the_lock_with_hashes_required():
-    text = open(os.path.join(ROOT, "Dockerfile")).read()
-    installs = [l for l in text.splitlines() if "pip install" in l and "requirements" in l]
-    assert installs and all("--require-hashes" in l and "requirements.lock" in l for l in installs), installs
-    assert "requirements.txt" not in "".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
 
 
 def test_pip_refuses_a_file_whose_hash_is_not_in_the_lock(tmp_path):

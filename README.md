@@ -104,7 +104,7 @@ tools/measure_brain.py      the brain's costs per stage (the [budget] of brain.t
 
 ## Run it
 
-Deploy on the prebuilt base: `python tools/deploy.py --base-tag <commit sha or latest>` (a Space build then copies files
+Deploy on the prebuilt base: `python tools/deploy.py --space rfick/disco --base-tag <commit sha or latest>` (a Space build then copies files
 instead of installing the stack; the gate job runs in the Space's own image either way). Measured 2026-09-29: the Space
 build on `ghcr.io/dmrai-lab/disco-space` takes 91 s (82 s pulling the base layers) against 5-8 min installing the stack
 from PyPI, and 61 s after the trim in `Dockerfile.base` (the unused nccl + nvshmem, cudnn's convolution engines and
@@ -154,7 +154,7 @@ a queue on one card.
 **The SNR is defined at M0**, the bare signal of the fullest water voxel, and each voxel's noise follows its own
 b = 0 signal: on DiSCo 364 at 3 T with every tier the b = 0 signal is 0.32–0.38 of M0 (T2 near TE, the walls'
 contact in the densest strand voxels), so SNR 30 at M0 is SNR 11 at b = 0 and the connectome's Pearson vs strand
-count goes from 0.924 (bare, or SNR 80 at M0) to 0.912; noiseless it is 0.927 (measured on an L40S, 2026-09-30). Deploy with `tools/deploy.py --zero`
+count goes from 0.924 (bare, or SNR 80 at M0) to 0.912; noiseless it is 0.927 (measured on an L40S, 2026-09-30). Deploy with `tools/deploy.py --zero --space rfick/disco-replay`
 (`README-zero.md`, `requirements-zero.txt`, the root `app.py`).
 
 **The brain Space** (`rfick/brain-zero`, disco-space#8) is this repository deployed with

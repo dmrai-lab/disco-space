@@ -1,6 +1,9 @@
-# Deploy: a tag `v*` runs the acceptance test on that commit (acceptance.yml, an L4 Job on the staging Space) and, when
-# it passes, pushes the commit's files to the Space (tools/deploy.py); Hugging Face rebuilds the image. Needs the
-# repository secrets HF_TOKEN (write access to the Space) and, optionally, the variable DISCO_SPACE (default rfick/disco).
+# Deploy. Both targets are named here and tools/deploy.py has no default (--space is required):
+#  - a tag `v*` runs the zero smoke (the Space's pinned stack, one query on the committed fixture layout) and the acceptance
+#    test (acceptance.yml, an L4 Job on the staging Space) on that commit and, when both pass, deploys the commit to the demo,
+#    the ZeroGPU Space rfick/disco-replay (`--zero`);
+#  - the Docker Space rfick/disco is deployed by hand only (workflow_dispatch, never on a tag), after the same acceptance test.
+# Needs the repository secret HF_TOKEN (write access to the Space).
 name: deploy
 on:
   push:
@@ -8,11 +11,45 @@ on:
   workflow_dispatch:
 
 jobs:
+  zero-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      JAX_PLATFORMS: cpu
+      DISCO_BACKEND: torch
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: install from the lock, hashes required
+        run: |
+          python -m pip install pip==26.3.1
+          pip install --require-hashes --no-deps -r requirements-zero.lock
+      - run: python tools/smoke_pinned.py --lock requirements-zero.lock
+
   acceptance:
     uses: ./.github/workflows/acceptance.yml
     secrets: inherit
 
-  space:
+  demo:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [zero-smoke, acceptance]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install "huggingface_hub>=1.0"
+      - env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          test -n "$HF_TOKEN" || { echo "no HF_TOKEN secret"; exit 1; }
+          python tools/deploy.py --zero --space rfick/disco-replay --sha ${{ github.sha }}
+
+  docker:
+    if: github.event_name == 'workflow_dispatch'
     needs: acceptance
     runs-on: ubuntu-latest
     steps:
@@ -23,7 +60,6 @@ jobs:
       - run: pip install "huggingface_hub>=1.0"
       - env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          DISCO_SPACE: ${{ vars.DISCO_SPACE || 'rfick/disco' }}
         run: |
           test -n "$HF_TOKEN" || { echo "no HF_TOKEN secret"; exit 1; }
-          python tools/deploy.py --sha ${{ github.sha }}
+          python tools/deploy.py --space rfick/disco --sha ${{ github.sha }}

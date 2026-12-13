@@ -3,7 +3,11 @@ naming the source commit; Hugging Face rebuilds the image on that push. With ``-
 is ``Dockerfile.space`` on the prebuilt ``ghcr.io/dmrai-lab/disco-space:<tag>`` (the image workflow's output), so
 the build copies files instead of installing the stack.
 
-    HF_TOKEN=... python tools/deploy.py [--space rfick/disco] [--sha <git sha>] [--base-tag <sha|latest>] [--zero] [--config brain.toml]
+    HF_TOKEN=... python tools/deploy.py --space <owner/name> [--sha <git sha>] [--base-tag <sha|latest>] [--zero] [--config brain.toml]
+
+``--space`` is required: there is no default target (a default would one day push the Docker build into the ZeroGPU
+Space or the reverse). The two kinds of Space are told apart by name (:data:`ZERO_SPACES`, :data:`DOCKER_SPACES`): a
+``--zero`` deploy refuses a Docker Space and a Docker deploy refuses a ZeroGPU one.
 
 ``--config`` names the configuration the Space serves (a file in ``space/``; ``config.toml``, the DiSCo Space, by
 default): the deploy sets the Space variable ``DISCO_CONFIG`` to it (and removes it for the default), and a ZeroGPU
@@ -19,6 +23,20 @@ import re
 import shutil
 import subprocess
 import tempfile
+
+# The deploy targets, by kind. The demo and the brain Space are ZeroGPU Spaces (deployed with --zero); the Docker Space and
+# the staging Space the acceptance test runs on are Docker Spaces (deployed without it).
+ZERO_SPACES = ("rfick/disco-replay", "rfick/brain-zero")
+DOCKER_SPACES = ("rfick/disco", "rfick/disco-staging")
+
+
+def check_target(space, zero):
+    """Refuses a deploy whose kind does not fit the Space: ``--zero`` onto a Docker Space, or the Docker build onto a ZeroGPU one."""
+    if zero and space in DOCKER_SPACES:
+        raise SystemExit(f"{space} is a Docker Space: --zero (the ZeroGPU deployment) must not target it")
+    if not zero and space in ZERO_SPACES:
+        raise SystemExit(f"{space} is a ZeroGPU Space: it is deployed with --zero, the Docker build must not target it")
+
 
 IGNORE = [".git/*", "__pycache__/*", "*.pyc", ".github/*", ".pytest_cache/*", ".gitignore", "gate.json"]   # tests and tools go too: the gate job runs on the Space's own files
 
@@ -103,14 +121,15 @@ def set_config(api, space, config):
         print(f"DISCO_CONFIG = {config}")
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--space", default=os.environ.get("DISCO_SPACE", "rfick/disco"))
+    ap.add_argument("--space", required=True, help="the Space to deploy to, owner/name: no default")
     ap.add_argument("--sha", default=None)
     ap.add_argument("--base-tag", default=None, help="deploy on ghcr.io/dmrai-lab/disco-space:<tag> through Dockerfile.space")
     ap.add_argument("--zero", action="store_true", help="the ZeroGPU (Gradio SDK) deployment: README-zero.md, requirements-zero.txt, app.py")
     ap.add_argument("--config", default=os.environ.get("DISCO_CONFIG", DEFAULT_CONFIG), help="the configuration in space/ the Space serves (DISCO_CONFIG)")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
+    check_target(a.space, a.zero)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if not os.path.exists(os.path.join(root, "space", a.config)):
         raise SystemExit(f"no configuration space/{a.config}")

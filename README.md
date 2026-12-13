@@ -80,7 +80,9 @@ protocol bare / 3 T / 7 T and every preset.
 Dockerfile, entrypoint.sh   python:3.11-slim, the pinned stack, ldconfig for the CUDA wheels, caches on /data (self-contained)
 Dockerfile.base / .space    the same split in two: the stack as ghcr.io/dmrai-lab/disco-space (image.yml), the app on top
 requirements.txt            the pins (the released dmipy 3.0 line from PyPI), the human-readable input
-requirements.lock           requirements.txt resolved with its transitive dependencies and sha256 hashes (tools/lock.sh)
+requirements.lock           requirements.txt resolved with its transitive dependencies and sha256 hashes (tools/lock.sh); Python 3.11, the Docker Space
+requirements-zero.lock      requirements-zero.txt likewise; Python 3.10, the ZeroGPU Space (its install is hash-checked when the deploy stages this file)
+tests/fixtures/             the CI smoke's 28 KB fixture layout, its sha256 and stored answer (tools/build_fixture_layout.py makes all three; never published)
 space/config.toml           the DiSCo Space: dataset + layout revision, the timing classes, DiSCo's shells, presets, tracking, the gate
 space/brain.toml            the brain Space (DISCO_CONFIG=brain.toml): the asset, the pack menu, the timing classes, presets, the GPU budget
 space/pipeline.py           replay -> noise -> reconstruction -> track -> score, plain functions with timings; the Source interface

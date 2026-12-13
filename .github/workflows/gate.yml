@@ -15,10 +15,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: install the stack without CUDA
+      # the Space's own locked stack (requirements.lock: every distribution at its version, its sha256 required), so the
+      # tests run on the versions the Space runs; pip itself pinned. pytest and its two dependencies are pinned, not hashed
+      # (test tooling, not shipped).
+      - name: install the locked stack
         run: |
-          sed -e 's/^jax\[cuda12\]==/jax==/' requirements.txt > r.txt
-          pip install pytest -r r.txt
+          python -m pip install pip==26.3.1
+          pip install --require-hashes --no-deps -r requirements.lock
+          pip install --no-deps pytest==9.2.0 pluggy==1.7.0 iniconfig==2.3.1
       # every test file but the acceptance (tests/test_acceptance.py runs on an L4 Job at release, acceptance.yml); the
       # tests that need data or a fixture skip themselves when it is absent
       - run: JAX_PLATFORMS=cpu pytest tests -q --ignore=tests/test_acceptance.py

@@ -1,6 +1,7 @@
-"""requirements.lock is the hash-locked resolution of requirements.txt (tools/lock.sh), and the images install from it
-with the hashes required. The full re-resolution runs in CI (lock.yml, ``tools/lock.sh --check``); these are its
-offline counterpart and the install's refusal."""
+"""requirements.lock is the hash-locked resolution of requirements.txt (the Docker Space, Python 3.11) and
+requirements-zero.lock that of requirements-zero.txt (the ZeroGPU Space, Python 3.10) (tools/lock.sh), and the images
+install from the first with the hashes required. The full re-resolution runs in CI (lock.yml, ``tools/lock.sh --check``);
+these are its offline counterpart and the install's refusal."""
 import os
 import re
 import subprocess
@@ -11,6 +12,11 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+#: (the input, its lock, the Python the lock is for): the two Spaces
+LOCKS = [("requirements.txt", "requirements.lock", "3.11"), ("requirements-zero.txt", "requirements-zero.lock", "3.10")]
+ZERO = LOCKS[1]
 
 
 def read_lock(path=None):
@@ -27,12 +33,15 @@ def read_lock(path=None):
     return out
 
 
-def read_input(path=None):
+def read_input(path=None, python="3.11"):
+    """The requirements of an input file that apply on ``python`` (a line whose marker is false there is not one)."""
     reqs = []
     for line in open(path or os.path.join(ROOT, "requirements.txt")):
         line = line.split("#")[0].strip()
         if line:
-            reqs.append(Requirement(line))
+            r = Requirement(line)
+            if r.marker is None or r.marker.evaluate({"python_version": python, "sys_platform": "linux", "platform_system": "Linux"}):
+                reqs.append(r)
     return reqs
 
 
@@ -46,23 +55,48 @@ def unlocked(reqs, lock):
     return bad
 
 
-def test_every_locked_distribution_is_pinned_exactly_with_its_hashes():
-    lock = read_lock()
-    assert len(lock) > 50
-    assert [n for n, (v, h) in lock.items() if not h] == []
+def test_every_requirements_file_has_its_lock():
+    inputs = sorted(f for f in os.listdir(ROOT) if f.startswith("requirements") and f.endswith(".txt"))
+    assert inputs == sorted(i for i, _, _ in LOCKS), inputs
+    for _, lock, _ in LOCKS:
+        assert os.path.exists(os.path.join(ROOT, lock)), lock
+    text = open(os.path.join(ROOT, "tools", "lock.sh")).read()
+    assert all(i in text for i, _, _ in LOCKS), "tools/lock.sh resolves and checks every input"
 
 
-def test_the_lock_satisfies_every_requirement_of_the_input():
-    assert unlocked(read_input(), read_lock()) == []
+@pytest.mark.parametrize("inp,lock,python", LOCKS)
+def test_every_locked_distribution_is_pinned_exactly_with_its_hashes(inp, lock, python):
+    locked = read_lock(os.path.join(ROOT, lock))
+    assert len(locked) > 50
+    assert [n for n, (v, h) in locked.items() if not h] == []
 
 
-def test_a_floating_pin_edited_without_re_locking_is_caught(tmp_path):
-    """The plant: the input's floor of one formerly floating package is raised past its locked version."""
-    lock = read_lock()
-    reqs = read_input()
-    assert [r.name for r in reqs if r.name == "requests"], "requests is in the input"
-    planted = [Requirement("requests>=99") if r.name == "requests" else r for r in reqs]
-    assert unlocked(planted, lock) == [("requests>=99", lock["requests"][0])]
+@pytest.mark.parametrize("inp,lock,python", LOCKS)
+def test_the_lock_satisfies_every_requirement_of_the_input(inp, lock, python):
+    reqs = read_input(os.path.join(ROOT, inp), python)
+    assert len(reqs) > 10
+    assert unlocked(reqs, read_lock(os.path.join(ROOT, lock))) == []
+
+
+@pytest.mark.parametrize("inp,lock,python,floating", [LOCKS[0] + ("requests",), LOCKS[1] + ("torch",)])
+def test_a_floating_pin_edited_without_re_locking_is_caught(inp, lock, python, floating):
+    """The plant: the input's floor of one formerly floating package (the Docker one's requests, the zero one's torch) is
+    raised past its locked version."""
+    locked = read_lock(os.path.join(ROOT, lock))
+    reqs = read_input(os.path.join(ROOT, inp), python)
+    assert [r.name for r in reqs if r.name == floating], f"{floating} is in {inp}"
+    planted = [Requirement(f"{floating}>=99") if r.name == floating else r for r in reqs]
+    assert unlocked(planted, locked) == [(f"{floating}>=99", locked[floating][0])]
+
+
+def test_the_zero_lock_is_for_python_310_and_holds_the_torch_stack():
+    """The ZeroGPU image runs Python 3.10: the lock carries the pin the 3.10 marker of the input asks for, and the
+    packages the Space's pipeline imports (torch, spaces, gradio, the dmipy line) at the input's exact pins."""
+    locked = read_lock(os.path.join(ROOT, ZERO[1]))
+    for name in ("torch", "spaces", "gradio", "jax", "jaxlib", "tomli", "dmipy-replay", "dmipy-sim", "dmipy-fit", "dmipy-analytic", "dmipy-tract"):
+        assert name in locked, name
+    assert locked["gradio"][0] == "6.28.0" and locked["dmipy-replay"][0] == "0.2.0"
+    assert "--python-version" in open(os.path.join(ROOT, "tools", "lock.sh")).read()
 
 
 @pytest.mark.parametrize("dockerfile", ["Dockerfile", "Dockerfile.base"])

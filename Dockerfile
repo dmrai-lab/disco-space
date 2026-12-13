@@ -16,9 +16,9 @@ ENV PATH=/home/user/.local/bin:$PATH \
     MPLCONFIGDIR=/tmp/mpl
 
 WORKDIR /app
-# requirements.lock: requirements.txt resolved and hash-locked (tools/lock.sh); pip refuses any file whose sha256 is not in it
+# pip is pinned (no self-upgrade to whatever is newest); requirements.lock: requirements.txt resolved and hash-locked (tools/lock.sh); pip refuses any file whose sha256 is not in it
 COPY requirements.lock /app/requirements.lock
-RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir --require-hashes --no-deps -r /app/requirements.lock
+RUN pip install --no-cache-dir pip==26.3.1 && pip install --no-cache-dir --require-hashes --no-deps -r /app/requirements.lock
 
 # the CUDA wheels' libraries, or the plugin falls back to the CPU silently
 RUN python - <<'EOF'

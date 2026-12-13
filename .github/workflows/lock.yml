@@ -1,9 +1,12 @@
-# The hash lock and the Space on it, on every pull request and push to main (free, CPU):
-#  - current: requirements.lock is what tools/lock.sh resolves from requirements.txt (an edit of the input without
-#    re-locking fails here);
-#  - smoke: the lock installed with hashes required (pip refuses a file whose sha256 is not in it), the page module
-#    imported, the layout loaded at config.toml's revision without a token, one small replay through the page's own run
-#    button (tools/smoke_pinned.py).
+# The hash locks and the Space on them, on every pull request and push to main (free, CPU):
+#  - current: requirements.lock and requirements-zero.lock are what tools/lock.sh resolves from requirements.txt and
+#    requirements-zero.txt (an edit of an input without re-locking fails here);
+#  - zero: the ZeroGPU Space's lock (Python 3.10, torch) installed with hashes required (pip refuses a file whose sha256
+#    is not in it), the page module imported, ONE query replayed through the page's own run button on the committed
+#    fixture layout (tests/fixtures/: 28 KB, made by tools/build_fixture_layout.py, not the 55 GB layout) and its answer
+#    compared byte for byte with the stored one (tools/smoke_pinned.py); the same job then shows the smoke FAILS on a
+#    changed stored answer;
+#  - docker: the Docker Space's lock (Python 3.11, jax) installed with hashes required and the page module imported.
 name: lock
 on:
   pull_request:
@@ -19,11 +22,35 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: tools/lock.sh --check
 
-  smoke:
+  zero:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
+    env:
+      JAX_PLATFORMS: cpu
+      DISCO_BACKEND: torch
     steps:
-      - name: free disk (the layout's one class is 18 GB, the stack 3 GB)
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: install from the lock, hashes required
+        run: |
+          python -m pip install pip==26.3.1
+          pip install --require-hashes --no-deps -r requirements-zero.lock
+      - name: the Space on its pinned stack, one query on the fixture layout (CPU, anonymous)
+        run: python tools/smoke_pinned.py --lock requirements-zero.lock
+      - name: plant, a changed stored answer must fail the smoke
+        run: |
+          sed 's/^streamlines \([0-9]*\)/streamlines 1\1/' tests/fixtures/expected_answer.txt > "$RUNNER_TEMP/changed.txt"
+          if python tools/smoke_pinned.py --lock requirements-zero.lock --expected "$RUNNER_TEMP/changed.txt"; then
+            echo "the smoke passed against a changed stored answer" >&2; exit 1
+          fi
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: free disk (the CUDA wheels of the Docker stack are 3 GB)
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h / | tail -1
@@ -32,8 +59,10 @@ jobs:
         with:
           python-version: "3.11"
       - name: install from the lock, hashes required
-        run: pip install --require-hashes --no-deps -r requirements.lock
-      - name: the Space on its pinned stack (CPU, anonymous)
+        run: |
+          python -m pip install pip==26.3.1
+          pip install --require-hashes --no-deps -r requirements.lock
+      - name: the page module on the locked versions
         env:
           JAX_PLATFORMS: cpu
-        run: python tools/smoke_pinned.py
+        run: python tools/smoke_pinned.py --lock requirements.lock --versions-only

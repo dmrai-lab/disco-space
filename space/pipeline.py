@@ -73,6 +73,12 @@ def columns_uri(cfg):
     return os.environ.get("DISCO_COLUMNS") or cfg["mode"]["columns"]
 
 
+def columns_revision(cfg):
+    """The dataset revision full mode reads ``hf://`` columns at (``[mode] columns_revision``): the pack is never read from
+    a moving ``main``. A local directory has no revision; the value is not consulted for one."""
+    return cfg["mode"]["columns_revision"]
+
+
 def resident(cfg):
     """Whether the layout's device tensors stay across calls: ``DISCO_RESIDENT`` (``0``/``false`` for a pool that
     drops the device between calls) else ``[compute] resident``."""

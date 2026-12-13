@@ -642,7 +642,7 @@ class Columns(Disco):
         from dmipy_replay.replay.columnar import ColumnarPack
         super().__init__(cfg)
         self.uri = uri or P.columns_uri(cfg)
-        self.pack = ColumnarPack(self.uri, workers=int(cfg["mode"]["workers"]))
+        self.pack = ColumnarPack(self.uri, revision=P.columns_revision(cfg), workers=int(cfg["mode"]["workers"]))
         self.check_grid(self.pack.grid.shape, "the pack")
         self.remote = self.uri.startswith("hf://")
 

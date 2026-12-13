@@ -50,7 +50,7 @@ def layout():
 
 @pytest.fixture(scope="module")
 def pack():
-    pk = R.open_pack(os.environ.get("DISCO_PACK") or CFG["data"]["pack"])
+    pk = R.open_pack(os.environ.get("DISCO_PACK") or CFG["data"]["pack"], revision=CFG["data"]["pack_revision"])
     return pk, R.gate_voxels(pk, CFG["gate"]["reference_voxels"])
 
 

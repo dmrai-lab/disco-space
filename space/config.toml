@@ -156,6 +156,7 @@ delivery_per_meas = 0.0036   # s per measurement per replay: bore.delivered_mome
 [mode]
 mode = "demo"
 columns = "hf://SubstrateCommons/disco-replay/disco"
+columns_revision = "b06eb4179a99ef885af73de1ddfbc2f3c230de37"   # the replay dataset revision full mode reads the pack at: [data] pack_revision, the one the acceptance reference reads (every hf:// path in this file names its revision, tests/test_pipeline.py)
 workers = 16
 
 # The compute backend: jax (the reference; the Docker Space) or torch (Hugging Face's shared GPU pool, disco-space#2);

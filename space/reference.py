@@ -7,10 +7,10 @@ from __future__ import annotations
 import numpy as np
 
 
-def open_pack(uri, workers=8):
-    """The columnar replay pack at ``uri`` (``hf://owner/name/prefix`` or a directory)."""
+def open_pack(uri, *, revision, workers=8):
+    """The columnar replay pack at ``uri`` (``hf://owner/name/prefix`` or a directory), read at the dataset ``revision``."""
     from dmipy_replay.replay.columnar import ColumnarPack
-    return ColumnarPack(uri, workers=workers)
+    return ColumnarPack(uri, revision=revision, workers=workers)
 
 
 def gate_voxels(pack, n):

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       timeout:
-        description: Hugging Face Job timeout in minutes (for example 45m)
+        description: Hugging Face Job timeout in minutes (for example 45m; at most 45m, the runner job waiting for it is cut at 60 minutes)
         type: string
         required: true
         default: "45m"
@@ -22,6 +22,9 @@ concurrency:
 jobs:
   l4:
     runs-on: ubuntu-latest
+    # The Hugging Face Job ends itself at its own timeout (45m by default, the input); this job only waits for it, so its
+    # limit (60) is that plus ~15 min for the checkout, the install and the log tail. A dispatch asking for more than 45m would be cut here.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -15,7 +15,7 @@ def test_a_whole_request_runs_in_a_page_process_with_jax_blocked():
     button (compute in a forked worker per call, where jax may load), its files written, a scheme and the strand file
     read, all with ``sys.modules["jax"] = None`` in the page's process (any import of it raises, naming the importer)."""
     env = dict(os.environ, JAX_PLATFORMS="cpu", DISCO_BACKEND="torch")
-    out = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "check_page_no_jax.py")], env=env, capture_output=True, text=True, timeout=600)
+    out = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "check_page_no_jax.py")], env=env, capture_output=True, text=True, timeout=180)   # measured 16 s; ~11x, and under the 10 min step limit
     assert out.returncode == 0, out.stdout[-1500:] + out.stderr[-3000:]
     assert "jax is not in the page's process" in out.stdout
 

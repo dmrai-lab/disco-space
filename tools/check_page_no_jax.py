@@ -33,16 +33,22 @@ def page_process_run(zero=False):
     os.environ.setdefault("DISCO_BACKEND", "torch")
     os.environ.setdefault("DISCO_RESIDENT", "0")
     os.environ.setdefault("JAX_PLATFORMS", "cpu")
+    import faulthandler
     import multiprocessing
     import pickle
+    import signal
+    import time
     import traceback
     import smoke_pinned as S
     sha = S.fixture_hashes()
     sys.modules["jax"] = None                                # the page's process: any import of jax raises ImportError
     done = []
 
+    worker_timeout_s = 120       # one call measured ~3.5 s; a worker silent for 120 s is hung (fork out of a multithreaded process)
+
     def worker(conn, fn, args):
         sys.modules.pop("jax", None)                         # the forked worker is where JAX may load
+        faulthandler.register(signal.SIGUSR1, file=sys.__stderr__, all_threads=True)   # its stacks when the parent signals it
         try:
             for item in fn(*args):
                 conn.send_bytes(pickle.dumps(("item", item)))
@@ -56,6 +62,10 @@ def page_process_run(zero=False):
             ctx = multiprocessing.get_context("fork"); recv, send = ctx.Pipe(duplex=False)
             proc = ctx.Process(target=worker, args=(send, fn, pickle.loads(pickle.dumps(args)))); proc.start(); send.close()
             while True:
+                if not recv.poll(worker_timeout_s):
+                    os.kill(proc.pid, signal.SIGUSR1); time.sleep(1)              # the worker's stacks, then the kill
+                    proc.kill(); proc.join()
+                    raise AssertionError(f"the forked worker sent nothing for {worker_timeout_s} s and was killed (stacks above)")
                 kind, value = pickle.loads(recv.recv_bytes())
                 if kind == "item":
                     yield value
@@ -63,7 +73,8 @@ def page_process_run(zero=False):
                     break
                 else:
                     proc.join(); raise AssertionError(f"worker error: {value}")
-            proc.join()
+            proc.join(worker_timeout_s)
+            assert proc.exitcode is not None, "the forked worker did not exit after its last item"
         return run
 
     if zero:

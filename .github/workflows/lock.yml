@@ -15,6 +15,7 @@ on:
 jobs:
   current:
     runs-on: ubuntu-latest
+    timeout-minutes: 10      # uv resolves the two locks' inputs: not measured here (needs the index), a hang-bound, half the zero job's 20 min
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

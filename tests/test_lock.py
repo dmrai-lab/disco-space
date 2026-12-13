@@ -119,7 +119,8 @@ def test_pip_refuses_a_file_whose_hash_is_not_in_the_lock(tmp_path):
 
     def download(lockfile, dest):
         return subprocess.run([sys.executable, "-m", "pip", "download", "--no-deps", "--require-hashes", "--disable-pip-version-check",
-                               "-r", str(lockfile), "-d", str(dest)], capture_output=True, text=True)
+                               "--timeout", "30", "--retries", "2", "-r", str(lockfile), "-d", str(dest)],
+                              capture_output=True, text=True, timeout=240)     # a stalled index ends in an error, not a wait
     ok = download(good, tmp_path / "ok")
     assert ok.returncode == 0, ok.stderr[-600:]
     refused = download(bad, tmp_path / "refused")

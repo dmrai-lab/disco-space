@@ -40,6 +40,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [zero-smoke, acceptance]
     runs-on: ubuntu-latest
+    timeout-minutes: 15      # one upload of the repository files to the Space (small), not the 55 GB layout
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -10,6 +10,10 @@ on:
 jobs:
   cpu:
     runs-on: ubuntu-latest
+    # Measured: the test step 53 s (1 core; 35 s with 4 XLA devices), the slowest test 16 s. The install is the same
+    # lock the lock.yml/deploy.yml jobs install in under their 20 min limit. 25 min is ~25x the tests and bounds a hung
+    # run to 25 min instead of 6 h; the pytest step has its own, tighter limit below.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,5 +27,15 @@ jobs:
           pip install --no-deps pytest==9.2.0 pluggy==1.7.0 iniconfig==2.3.1   # the same tooling the acceptance job installs
       # every test file but the acceptance (tests/test_acceptance.py runs on an L4 Job at release, acceptance.yml); the
       # tests that need data or a fixture skip themselves when it is absent
-      - run: JAX_PLATFORMS=cpu pytest tests -q --ignore=tests/test_acceptance.py
+      #  - timeout-minutes 10: ~10x the measured 53 s of the whole suite; a hang ends the step, not the runner's 6 h;
+      #  - faulthandler_timeout 120: pytest dumps every thread's stack of a test still running after 120 s (the slowest
+      #    test measured 16 s), so a hang names the line it sits on; --durations=25 shows where the time goes;
+      #  - the Hub timeouts: a download that stalls ends in 30 s with an error instead of waiting.
+      - name: tests
+        timeout-minutes: 10
+        env:
+          JAX_PLATFORMS: cpu
+          HF_HUB_DOWNLOAD_TIMEOUT: "30"
+          HF_HUB_ETAG_TIMEOUT: "30"
+        run: pytest tests -q --ignore=tests/test_acceptance.py -o faulthandler_timeout=120 --durations=25
 

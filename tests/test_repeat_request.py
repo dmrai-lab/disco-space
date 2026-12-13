@@ -10,6 +10,9 @@ import os
 import pickle
 import sys
 import traceback
+import faulthandler
+import signal
+import time
 
 import numpy as np
 
@@ -18,10 +21,16 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import smoke_pinned as S  # noqa: E402
 
 CALLS = 4
+# One forked call measured 3.5 s (13.8 s for four); 120 s is ~35x that. A worker silent for longer is hung (a fork out of a
+# multithreaded process can deadlock): it dumps its own stack, is killed, and the test fails naming it, not waits for ever.
+WORKER_TIMEOUT_S = 120
 
 
 def _worker(conn, fn, args):
     import torch
+    # The worker's stacks on SIGUSR1, which the parent sends before it kills a silent worker. Not dump_traceback_later: the
+    # fork inherits pytest's armed faulthandler_timeout watchdog, and cancelling it from the child deadlocks.
+    faulthandler.register(signal.SIGUSR1, file=sys.__stderr__, all_threads=True)
     try:
         torch.use_deterministic_algorithms(True)
         for item in fn(*args):
@@ -38,6 +47,10 @@ def forked_gpu(fn):
         ctx = multiprocessing.get_context("fork"); recv, send = ctx.Pipe(duplex=False)
         proc = ctx.Process(target=_worker, args=(send, fn, pickle.loads(pickle.dumps(args)))); proc.start(); send.close()
         while True:
+            if not recv.poll(WORKER_TIMEOUT_S):
+                os.kill(proc.pid, signal.SIGUSR1); time.sleep(1)           # the worker's stacks, then the kill
+                proc.kill(); proc.join()
+                raise AssertionError(f"the forked worker sent nothing for {WORKER_TIMEOUT_S} s and was killed (stacks above)")
             kind, value = pickle.loads(recv.recv_bytes())
             if kind == "item":
                 yield value
@@ -45,7 +58,8 @@ def forked_gpu(fn):
                 break
             else:
                 proc.join(); raise AssertionError(f"worker error: {value}")
-        proc.join()
+        proc.join(WORKER_TIMEOUT_S)
+        assert proc.exitcode is not None, "the forked worker did not exit after its last item"
     return run
 
 
@@ -97,3 +111,16 @@ def test_four_identical_calls_in_one_process_give_four_identical_answers(monkeyp
     args = _request(A, st["cfg"], st["source"], key=0)
     answers = [_digest(A, args) for _ in range(CALLS)]
     assert len(answers) == CALLS and len(set(answers)) == 1, answers
+
+
+def _hangs():
+    time.sleep(60)
+    yield None
+
+
+def test_a_hung_forked_worker_is_killed_and_named_not_waited_for(monkeypatch):
+    """The plant for the bound: a worker that never answers fails the call after the timeout (here 2 s), it does not block."""
+    monkeypatch.setattr(sys.modules[__name__], "WORKER_TIMEOUT_S", 2)
+    import pytest
+    with pytest.raises(AssertionError, match="sent nothing for 2 s and was killed"):
+        list(forked_gpu(_hangs)())

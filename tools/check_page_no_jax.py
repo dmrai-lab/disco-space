@@ -30,6 +30,10 @@ sys.path.insert(0, ROOT)
 
 def page_process_run(zero=False):
     """Run the page's side with JAX blocked; returns a list of what was exercised. Raises on any JAX import."""
+    from space.forking import configure_fork_parent, require_single_thread_for_fork
+
+    if not zero:
+        configure_fork_parent()
     os.environ.setdefault("DISCO_BACKEND", "torch")
     os.environ.setdefault("DISCO_RESIDENT", "0")
     os.environ.setdefault("JAX_PLATFORMS", "cpu")
@@ -60,7 +64,10 @@ def page_process_run(zero=False):
     def forked_gpu(fn):
         def run(*args):
             ctx = multiprocessing.get_context("fork"); recv, send = ctx.Pipe(duplex=False)
-            proc = ctx.Process(target=worker, args=(send, fn, pickle.loads(pickle.dumps(args)))); proc.start(); send.close()
+            proc = ctx.Process(target=worker, args=(send, fn, pickle.loads(pickle.dumps(args))))
+            with send:
+                require_single_thread_for_fork()
+                proc.start()
             while True:
                 if not recv.poll(worker_timeout_s):
                     os.kill(proc.pid, signal.SIGUSR1); time.sleep(1)              # the worker's stacks, then the kill

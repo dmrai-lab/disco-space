@@ -11,6 +11,9 @@ revision, downloaded once when the container starts (the parent process loads it
 GPU worker inherits it). ``spaces`` must be imported before torch."""
 import os
 
+from space.forking import configure_fork_parent
+
+configure_fork_parent()
 os.environ.setdefault("DISCO_BACKEND", "torch")
 os.environ.setdefault("DISCO_RESIDENT", "0")             # the pool drops the device between calls: words streamed per call
 os.environ.setdefault("JAX_PLATFORMS", "cpu")            # jax is a library dependency here; it never sees the GPU, and this process never imports it (docs/zerogpu-handoff.md)
@@ -85,9 +88,14 @@ if __name__ == "__main__":
     from space import startlog
     from space.limits import cpu_quota
     from space.sources.disco import hub_blobs
-    startlog.start(cache=hub_blobs(A.P.config()["data"]), cpus=cpu_quota())  # a start that says what it is doing: the download, then the host arrays
-    st = A._load()                                       # the layout from the Hub, once per container, on the CPU side
-    startlog.stop(f"the source did not load: {st['error']}" if st.get("error") else f"the source loaded in {st['load_seconds']:.0f} s")
+    logger = startlog.start(cache=hub_blobs(A.P.config()["data"]), cpus=cpu_quota())
+    try:
+        st = A._load()                                   # the layout from the Hub, once per container, on the CPU side
+    finally:
+        startlog.stop()
+        logger.join()
+    print(f"start: the source did not load: {st['error']}" if st["error"] else
+          f"start: the source loaded in {st['load_seconds']:.0f} s", flush=True)
     demo = A.build(runner=gpu_runner)
     with demo:
         probe_out = gr.Textbox(visible=False)

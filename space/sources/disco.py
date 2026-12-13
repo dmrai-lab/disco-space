@@ -306,8 +306,8 @@ class Disco(P.Source):
 
     def truth_views(self):
         """The ground truth tab: a sample of the strands in 3-D with the region markers, and the two matrices."""
-        from dmipy_sim.io.strands import read_tck, read_diameters
-        from .. import viewers as V
+        from .. import lean, viewers as V
+        read_tck, read_diameters = lean.strands().read_tck, lean.strands().read_diameters
         strands = read_tck(strands_path(self.cfg), coordinate_unit_m=VOXEL_M)
         diameters = read_diameters(os.path.join(P.DATA_DIR, "DiSCo_Strands_Diameters.txt"), diameter_unit_m=1e-3)
         return (V.strands3d([s / VOXEL_M for s in strands], diameters, V.region_markers(self.regions), self.mask.shape),
@@ -368,8 +368,8 @@ def strand_configuration(tck=None, shape=(40, 40, 40), *, angle_deg=30.0, share=
     mean tangents in it, clustered at ``angle_deg``, a direction counted when it carries at least ``share`` of the voxel's
     strand length), ``1 - lambda_1 / trace`` of the length-weighted dyadic tensor of the tangents, and the strand length
     in the voxel (voxel units)."""
-    from dmipy_sim.io.strands import read_tck
-    strands = read_tck(tck or strands_path(), coordinate_unit_m=1.0)
+    from .. import lean
+    strands = lean.strands().read_tck(tck or strands_path(), coordinate_unit_m=1.0)
     n_vox = int(np.prod(shape))
     Tm = np.zeros((n_vox, 3, 3)); per = {}
     for c in strands:

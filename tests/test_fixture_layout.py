@@ -1,6 +1,6 @@
 """The CI smoke's fixture layout (tests/fixtures/disco_layout/, made by tools/build_fixture_layout.py) is the one its recorded
 sha256 names, is a layout of the Space's format the reader opens, is small, and the stored answer it is compared with is
-compared byte for byte (tools/smoke_pinned.py)."""
+compared with the structure exact and the floats within the derived tolerance (tools/smoke_pinned.py)."""
 import hashlib
 import os
 import shutil

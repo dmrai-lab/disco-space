@@ -13,7 +13,7 @@ import os
 
 os.environ.setdefault("DISCO_BACKEND", "torch")
 os.environ.setdefault("DISCO_RESIDENT", "0")             # the pool drops the device between calls: words streamed per call
-os.environ.setdefault("JAX_PLATFORMS", "cpu")            # jax is a library dependency here; it never sees the GPU
+os.environ.setdefault("JAX_PLATFORMS", "cpu")            # jax is a library dependency here; it never sees the GPU, and this process never imports it (docs/zerogpu-handoff.md)
 
 from space.limits import cap_threads, cap_affinity      # noqa: E402  (no numpy behind it)
 cap_threads()                                           # BLAS / OpenMP threads = the cgroup's CPU quota, not the 192 CPUs the pool shows

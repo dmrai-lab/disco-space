@@ -4,7 +4,7 @@
 #  - zero: the ZeroGPU Space's lock (Python 3.10, torch) installed with hashes required (pip refuses a file whose sha256
 #    is not in it), the page module imported, ONE query replayed through the page's own run button on the committed
 #    fixture layout (tests/fixtures/: 28 KB, made by tools/build_fixture_layout.py, not the 55 GB layout) and its answer
-#    compared byte for byte with the stored one (tools/smoke_pinned.py); the same job then shows the smoke FAILS on a
+#    compared with the stored one, structure exact and floats within the tolerance derived there (tools/smoke_pinned.py); the same job then shows the smoke FAILS on a
 #    changed stored answer;
 #  - docker: the Docker Space's lock (Python 3.11, jax) installed with hashes required and the page module imported.
 name: lock
@@ -39,6 +39,10 @@ jobs:
           pip install --require-hashes --no-deps -r requirements-zero.lock
       - name: the Space on its pinned stack, one query on the fixture layout (CPU, anonymous)
         run: python tools/smoke_pinned.py --lock requirements-zero.lock
+      - name: the page's process holds no JAX through a whole request (ZeroGPU forks its worker from it)
+        run: python tools/check_page_no_jax.py --zero
+      - name: the page recognises ZeroGPU's refusal of the worker's GPU handoff, built from the installed spaces
+        run: python tools/check_zero_handoff.py
       - name: plant, a changed stored answer must fail the smoke
         run: |
           sed 's/^streamlines \([0-9]*\)/streamlines 1\1/' tests/fixtures/expected_answer.txt > "$RUNNER_TEMP/changed.txt"

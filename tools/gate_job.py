@@ -7,7 +7,10 @@ as the job secret ``HF_TOKEN`` (the layout download reads it too).
 The job starts only once the Space runs the deployed commit (:func:`wait_for_build`): a deploy that changes a variable
 rebuilds the image, and a job started on an image still building errors with no log.
 
-    python tools/gate_job.py [--space rfick/disco] [--flavor l4x1] [--timeout 45m] [--build-timeout 2400]
+    python tools/gate_job.py --space <owner/name> [--flavor l4x1] [--timeout 45m] [--build-timeout 2400]
+
+``--space`` is required: there is no default Space (a default would one day run the paid job on, and wait for, the wrong
+image), the same rule as tools/deploy.py.
 """
 import argparse
 import os
@@ -46,13 +49,13 @@ echo "=== gate.json"; cat /tmp/gate.json; echo; echo "=== GATE PASSED"
 '''
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--space", default=os.environ.get("DISCO_SPACE", "rfick/disco"))
+    ap.add_argument("--space", required=True, help="the Space whose image the job runs, owner/name: no default")
     ap.add_argument("--flavor", default="l4x1")
     ap.add_argument("--timeout", default="45m")
     ap.add_argument("--build-timeout", type=int, default=2400, help="seconds to wait for the Space to run the deployed commit")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     from huggingface_hub import HfApi, get_token
     token = os.environ.get("HF_TOKEN") or get_token()
     api = HfApi(token=token)

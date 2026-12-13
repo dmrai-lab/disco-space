@@ -9,7 +9,7 @@ row's voxel is the one column this tool rewrites before the layout is written). 
 fixture has no fibres, so the connectome it yields means nothing. It exists to run the Space's code path on a pinned
 stack, fast, with the same file format and the same reader as the 55 GB layout.
 
-Also written, from the same files, the stored answer the smoke compares byte for byte
+Also written, from the same files, the stored answer the smoke compares (structure exact, floats within the tolerance derived in tools/smoke_pinned.py)
 (tests/fixtures/expected_answer.txt, ``tools/smoke_pinned.py``'s :func:`answer`), and the sha256 of every layout file
 (tests/fixtures/disco_layout.sha256). Those three are regenerated ONLY by this tool, with a note in the commit saying
 why (a change of the writer's or reader's version, of the replay, or of the physics the Space shows).

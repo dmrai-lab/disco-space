@@ -22,6 +22,8 @@ from typing import Optional
 
 import numpy as np
 
+from . import lean
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DEFAULT_CONFIG = os.path.join(HERE, "config.toml")
@@ -193,7 +195,7 @@ def measurements(protocol, shapes):
     for s in protocol.shells:
         names += [s.shape] * s.n_dirs
     if protocol.directions is None:
-        from dmipy_tract import hemisphere
+        hemisphere = lean.tract_sphere().hemisphere
         dirs = np.concatenate([np.tile([0.0, 0.0, 1.0], (protocol.n_b0, 1))] + [hemisphere(s.n_dirs) for s in protocol.shells])
     else:
         dirs = np.asarray(protocol.directions, np.float64)
@@ -239,7 +241,7 @@ def protocol_from_scheme(path, *, name="uploaded scheme"):
     with every row's own b-value, direction and pulse timing, for full mode: one free shell per distinct
     (b, delta, Delta, TE) in that order, the b = 0 rows first. Read by :func:`dmipy_sim.io.mcdc.read_scheme`, the
     one reader of that format."""
-    from dmipy_sim.io.mcdc import read_scheme
+    read_scheme = lean.mcdc().read_scheme
     enc = read_scheme(path).encoding
     b = np.asarray(enc.bvalues, np.float64) / 1e6
     delta = np.asarray(enc.delta, np.float64); Delta = np.asarray(enc.Delta, np.float64); TE = np.asarray(enc.TE, np.float64)
@@ -335,9 +337,10 @@ B0_TRANSVERSE = (1.0, 0.0, 0.0)
 def catalogue(field_T, pools=CATALOGUE_POOLS):
     """dmipy-sim's canonical white matter at the catalogue field nearest ``field_T`` (in log distance): ``T2`` and
     ``T1`` per pool of ``pools`` (s), ``rho2`` (m/s), the sheath's ``chi_iso`` and ``chi_aniso`` (SI), and
-    ``catalogue_field``, the field the numbers were cited at (the page says so when it is not the chosen one)."""
+    ``catalogue_field``, the field the numbers were cited at (the page says so when it is not the chosen one).
+    Through :mod:`space.lean`: importing ``dmipy_sim`` starts JAX, which the page's process must not hold."""
     import warnings
-    from dmipy_sim.substrate.biophysical_constants import canonical_white_matter
+    canonical_white_matter = lean.biophysical_constants().canonical_white_matter
     if not float(field_T) > 0:
         raise ValueError(f"the field is in tesla, got {field_T}")
     near = min(CATALOGUE_FIELDS, key=lambda f: abs(np.log(f / float(field_T))))
@@ -925,7 +928,7 @@ def track(field, seeds, settings, backend):
 def peaks(sh, n_dirs=362):
     """The principal direction of every voxel's FOD, ``(X, Y, Z, 3)`` unit vectors, and its amplitude ``(X, Y, Z)``:
     the largest FOD value over the tracker's hemisphere (zero where the FOD is zero or NaN)."""
-    from dmipy_tract import hemisphere, sh_matrix
+    hemisphere, sh_matrix = lean.tract_sphere().hemisphere, lean.tract_sphere().sh_matrix
     dirs = hemisphere(n_dirs)
     B = sh_matrix(SH_ORDER, dirs)                                     # (n_dirs, n_coef)
     coef = np.nan_to_num(np.asarray(sh, np.float64)).reshape(-1, sh.shape[-1])
@@ -941,7 +944,7 @@ def fod_peaks(sh, n_max=3, *, relative=0.1, separation_deg=25.0, n_dirs=362, chu
     the local maxima of the FOD on the tracker's hemisphere (antipodes identified, a direction's neighbours those
     within 12 degrees) above ``relative`` of the voxel's largest value, strongest first, a weaker one within
     ``separation_deg`` of a stronger one dropped; zero rows beyond ``count``. The first is :func:`peaks`'s."""
-    from dmipy_tract import hemisphere, sh_matrix
+    hemisphere, sh_matrix = lean.tract_sphere().hemisphere, lean.tract_sphere().sh_matrix
     V = hemisphere(n_dirs)
     B = sh_matrix(SH_ORDER, V)
     c = np.abs(V @ V.T)

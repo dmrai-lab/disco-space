@@ -27,6 +27,10 @@ jobs:
           python -m pip install pip==26.3.1
           pip install --require-hashes --no-deps -r requirements-zero.lock
       - run: python tools/smoke_pinned.py --lock requirements-zero.lock
+      - name: the page's process holds no JAX through a whole request (ZeroGPU forks its worker from it)
+        run: python tools/check_page_no_jax.py --zero
+      - name: the page recognises ZeroGPU's refusal of the worker's GPU handoff, built from the installed spaces
+        run: python tools/check_zero_handoff.py
 
   acceptance:
     uses: ./.github/workflows/acceptance.yml

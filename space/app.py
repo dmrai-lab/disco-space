@@ -21,6 +21,7 @@ the host. Nothing scientific lives here: every number comes from the pipeline or
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -29,6 +30,7 @@ import time
 import numpy as np
 from dataclasses import replace
 
+from . import lean
 from . import pipeline as P
 from . import sources
 from . import tensor as T
@@ -283,9 +285,9 @@ def _write_files(tag, res, source):
         import re
         stem = re.sub(r"[^A-Za-z0-9_.+-]", "_", stem)
         return None, dict(tck=[], volumes=P.write_tensor_volumes(res, out, prefix=stem, affine=source.affine))
-    tck = os.path.join(out, f"{stem}.tck"); res.tractogram.to_tck(tck)
+    tck = os.path.join(out, f"{stem}.tck"); lean.write_tck(tck, res.tractogram)
     sample = P.sample_tractogram(res.tractogram, SAMPLE)
-    sample_path = os.path.join(out, f"{stem}_sample{SAMPLE // 1000}k.tck"); sample.to_tck(sample_path)
+    sample_path = os.path.join(out, f"{stem}_sample{SAMPLE // 1000}k.tck"); lean.write_tck(sample_path, sample)
     vols = P.write_volumes(res, out, prefix=stem, affine=source.affine)
     return sample, dict(tck=[tck, sample_path], volumes=[vols["dwi"], vols["bvals"], vols["bvecs"], vols["fod"]] + source.extra_files(res, out, stem))
 
@@ -409,10 +411,26 @@ def compute(prepared, preset, n_b0, snr_on, snr, density, max_angle, step_mm, ke
                compute_seconds=time.perf_counter() - t0, handed_off_at=time.time())
 
 
+TRACT_FIELDS = ("points", "offsets", "seed_index", "stop_reason")
+
+
 def _light(res):
     """``res`` with its DWI volumes in float32 for the handoff: what the page keeps, draws, fits and writes is float32
-    or narrower, so the payload carries half the bytes and the compute's own arithmetic is untouched."""
-    return replace(res, dwi=res.dwi.astype(np.float32), clean=None if res.clean is None else res.clean.astype(np.float32))
+    or narrower, so the payload carries half the bytes and the compute's own arithmetic is untouched. The tractogram
+    crosses as its plain arrays (a dict), not as a ``dmipy_tract`` object: unpickling that class in the page's process
+    would import ``dmipy_tract`` and with it JAX (:mod:`space.lean`); :func:`_arrive` rebuilds it there."""
+    tg = res.tractogram
+    plain = {k: getattr(tg, k) for k in TRACT_FIELDS} if tg is not None and not isinstance(tg, dict) else tg
+    return replace(res, dwi=res.dwi.astype(np.float32), clean=None if res.clean is None else res.clean.astype(np.float32), tractogram=plain)
+
+
+def _arrive(payload):
+    """``payload`` as the page's process holds it: each result's tractogram a container again, built from the plain
+    arrays :func:`_light` sent (the page's jax-free copy of the class, :func:`space.lean.tractogram_class`)."""
+    Tractogram = lean.tractogram_class()
+    payload["results"] = {tag: replace(r, tractogram=Tractogram(**r.tractogram) if isinstance(r.tractogram, dict) else r.tractogram)
+                          for tag, r in payload["results"].items()}
+    return payload
 
 
 def present(payload, state):
@@ -498,6 +516,46 @@ def tensor_text(tag, res):
             "dispersion does not: high where FA is low in crossings. Click the µFA slice for a voxel's powder curves.")
 
 
+GPU_BUSY = "GPU pool busy, try again"
+_REFUSED = re.compile(r'File "[^"]*spaces/zero/client\.py", line \d+, in (allow|worker_init)\b')
+
+
+def worker_refused(error):
+    """Whether ``error`` is ZeroGPU's refusal to hand a GPU to the worker it just forked: the ``AssertionError`` of
+    ``spaces/zero/client.py``'s ``allow`` (``worker_init`` in earlier releases), ``assert api_client().allow(...) is
+    httpx.codes.OK``, raised while the worker initialises, before any of this app's code ran in it and before a GPU was
+    in use. The page's process receives it as ``ZeroGPUTaskException`` (its ``exception`` the worker's error, its
+    ``detail["traceback"]`` the worker's formatted traceback); it is recognised by that class's name (this module does not
+    import ``spaces``), the wrapped ``AssertionError`` and the refusing frame in the traceback, so an assertion of the
+    app's own, or any error after the worker started, is not one."""
+    if not any(c.__name__ == "ZeroGPUTaskException" for c in type(error).__mro__):
+        return False
+    inner = getattr(error, "exception", None)
+    traceback_text = (getattr(error, "detail", None) or {}).get("traceback") or ""
+    return isinstance(inner, AssertionError) and bool(_REFUSED.search(traceback_text))
+
+
+def _retrying(compute_fn, prepared, args):
+    """``compute_fn``'s items, and when ZeroGPU refuses the worker's GPU handoff before the worker started
+    (:func:`worker_refused`: no item has arrived, no GPU time was granted, so no quota is spent) the call made once more,
+    a stage text saying so in between; a second refusal is the visitor's ``GPU pool busy, try again`` and the error is
+    chained for the log. Any other error, and a refusal after an item arrived, propagates untouched."""
+    for attempt in (1, 2):
+        arrived = False
+        try:
+            for item in compute_fn(prepared, *args):
+                arrived = True
+                yield item
+            return
+        except Exception as e:
+            if arrived or not worker_refused(e):
+                raise
+            if attempt == 2:
+                import gradio as gr
+                raise gr.Error(GPU_BUSY) from e
+            yield ("**the GPU pool refused the handoff** (no GPU time was used), asking again …", 0.0)
+
+
 def run_pipeline(compute_fn, *args, progress=None):
     """The run button, a generator: the source's share of the runs the page has cached (:func:`prepare_runs`, a
     lookup), then the stage texts of ``compute_fn`` (:func:`compute`, or it wrapped for a GPU pool) into the headline
@@ -513,7 +571,7 @@ def run_pipeline(compute_fn, *args, progress=None):
     try:
         yield _status("**starting the run** (the packs' responses looked up on the page) …")
         prepared = prepare_runs(*args)
-        for item in compute_fn(prepared, *args):
+        for item in _retrying(compute_fn, prepared, args):
             if isinstance(item, dict):
                 payload = item
             else:
@@ -521,8 +579,11 @@ def run_pipeline(compute_fn, *args, progress=None):
                 if progress:
                     progress(fraction, desc=text.split("**")[1] if "**" in text else text)
                 yield _status(text)
+    except gr.Error:
+        raise                                            # already the visitor's message (:func:`_retrying`'s)
     except (ValueError, KeyError) as e:
         raise gr.Error(str(e))
+    payload = _arrive(payload)
     if payload.get("kernels"):
         state["source"].keep(payload["kernels"])
     yield _status(f"**drawing** … (device held {payload['compute_seconds']:.0f} s)")

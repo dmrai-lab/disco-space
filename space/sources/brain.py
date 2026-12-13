@@ -379,7 +379,8 @@ def catalogue(field_T):
     (:func:`space.pipeline.catalogue`), grey matter's and CSF's T2 and T1, free water's diffusivity, the proton
     densities, all from ``dmipy_sim.substrate.biophysical_constants`` by key; ``catalogue_field`` says which field."""
     import warnings
-    from dmipy_sim.substrate.biophysical_constants import get_value
+    from .. import lean
+    get_value = lean.biophysical_constants().get_value
     wm = P.catalogue(field_T, WM_POOLS)
     near = wm["catalogue_field"]
     with warnings.catch_warnings():

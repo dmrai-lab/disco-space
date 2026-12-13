@@ -99,9 +99,8 @@ def test_the_zero_lock_is_for_python_310_and_holds_the_torch_stack():
     assert "--python-version" in open(os.path.join(ROOT, "tools", "lock.sh")).read()
 
 
-@pytest.mark.parametrize("dockerfile", ["Dockerfile", "Dockerfile.base"])
-def test_the_images_install_from_the_lock_with_hashes_required(dockerfile):
-    text = open(os.path.join(ROOT, dockerfile)).read()
+def test_the_image_installs_from_the_lock_with_hashes_required():
+    text = open(os.path.join(ROOT, "Dockerfile")).read()
     installs = [l for l in text.splitlines() if "pip install" in l and "requirements" in l]
     assert installs and all("--require-hashes" in l and "requirements.lock" in l for l in installs), installs
     assert "requirements.txt" not in "".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))

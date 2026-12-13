@@ -10,4 +10,4 @@ jobs:
   guards:
     uses: dmrai-lab/.github/.github/workflows/guards.yml@main
     with:
-      workflows: .github/workflows/gate.yml .github/workflows/deploy.yml .github/workflows/image.yml
+      workflows: .github/workflows/tests.yml .github/workflows/deploy.yml

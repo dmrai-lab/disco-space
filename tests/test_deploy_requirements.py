@@ -1,9 +1,13 @@
-"""The ZeroGPU requirements of a configuration are the default's, with the pins of its own file when it has one: one
-family of requirements files."""
+"""What the ZeroGPU deploy ships as the Space's ``requirements.txt`` is the hash lock (``requirements-zero.lock``), not the floating
+input (``requirements-zero.txt``): the live Space installs the versions the smoke ran on, each with its sha256."""
 import importlib.util
 import os
+import re
+
+import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+?)(?: \\)?$")
 
 
 def _deploy():
@@ -13,28 +17,70 @@ def _deploy():
     return mod
 
 
-def test_the_default_is_requirements_zero_as_it_stands():
+def _pins(text):
+    """{name: (version, [sha256, ...])} of a pip requirements text."""
+    out, name = {}, None
+    for line in text.splitlines():
+        m = PIN.match(line)
+        if m:
+            name = m.group(1).lower(); out[name] = (m.group(2), [])
+        elif line.strip().startswith("--hash=sha256:"):
+            out[name][1].append(line.strip().split(":")[1].rstrip(" \\"))
+    return out
+
+
+def test_the_uploaded_requirements_equal_the_locks_pins_with_their_hashes():
     d = _deploy()
-    with open(os.path.join(ROOT, "requirements-zero.txt")) as f:
-        assert d.compose_requirements(ROOT, d.DEFAULT_CONFIG) == f.read()
+    lock = open(os.path.join(ROOT, "requirements-zero.lock")).read()
+    shipped = d.zero_requirements(ROOT, d.DEFAULT_CONFIG)
+    assert shipped == lock
+    pins = _pins(shipped)
+    assert pins["spaces"][0] == "0.53.0" and pins["gradio"][0] == "6.28.0"
+    assert all(h for _, h in pins.values()), "every shipped pin carries its sha256"
 
 
-def test_the_brain_space_takes_the_default_pins():
-    """One code runs both pages, so one release of the dmipy packages serves both: the brain Space has no pins of its own."""
+def test_the_floating_input_is_not_what_ships():
+    d = _deploy()
+    floating = open(os.path.join(ROOT, "requirements-zero.txt")).read()
+    assert d.zero_requirements(ROOT, d.DEFAULT_CONFIG) != floating
+    assert not re.search(r"^[^#\n]*(>=|<)", d.zero_requirements(ROOT, d.DEFAULT_CONFIG), re.M), "no floating specifier ships"
+
+
+def test_the_brain_space_takes_the_same_lock():
     d = _deploy()
     assert not os.path.exists(os.path.join(ROOT, d.requirements_for("brain.toml")))
-    assert d.compose_requirements(ROOT, "brain.toml") == d.compose_requirements(ROOT, d.DEFAULT_CONFIG)
+    assert d.zero_requirements(ROOT, "brain.toml") == d.zero_requirements(ROOT, d.DEFAULT_CONFIG)
 
 
-def test_a_configuration_with_pins_of_its_own_replaces_only_those_lines(tmp_path):
+def test_a_configuration_with_pins_outside_the_lock_is_refused(tmp_path):
     d = _deploy()
-    (tmp_path / "requirements-zero.txt").write_text("numpy>=2\n# the stack\njax==1\ndmipy-sim==3.0.0\n")
-    (tmp_path / "requirements-x-zero.txt").write_text("# x was accepted on this one\ndmipy-sim==3.0.1\n")
-    assert d.compose_requirements(str(tmp_path), "x.toml") == "numpy>=2\n# the stack\njax==1\n# x was accepted on this one\ndmipy-sim==3.0.1\n"
-    (tmp_path / "requirements-y-zero.txt").write_text("not-listed==1\n")
-    try:
-        d.compose_requirements(str(tmp_path), "y.toml")
-    except SystemExit as e:
-        assert "not-listed" in str(e)
-    else:
-        raise AssertionError("a pin of a package the default does not list is refused")
+    (tmp_path / "requirements-zero.lock").write_text("numpy==2.0.0 --hash=sha256:" + "0" * 64 + "\n")
+    assert d.zero_requirements(str(tmp_path), "x.toml").startswith("numpy==2.0.0")
+    (tmp_path / "requirements-x-zero.txt").write_text("numpy==2.1.0\n")
+    with pytest.raises(SystemExit, match="no hash"):
+        d.zero_requirements(str(tmp_path), "x.toml")
+
+
+def test_main_stages_the_lock_as_requirements_txt(tmp_path, monkeypatch):
+    """``main --zero`` through a stub Hub client: the folder it uploads has the lock's text as requirements.txt."""
+    import huggingface_hub
+    seen = {}
+
+    class Api:
+        def __init__(self, *a, **k): pass
+        def upload_folder(self, folder_path, **kw):
+            seen["requirements"] = open(os.path.join(folder_path, "requirements.txt")).read()
+            seen["files"] = sorted(os.listdir(folder_path))
+            seen["delete"] = kw["delete_patterns"]
+            class Info: commit_url = "stub"
+            return Info()
+        def delete_space_variable(self, *a, **k): pass
+        def delete_space_volumes(self, *a, **k): pass
+        def get_space_runtime(self, *a, **k):
+            class R: stage = "stub"
+            return R()
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    _deploy().main(["--zero", "--space", "rfick/disco-replay", "--sha", "0" * 40])
+    assert seen["requirements"] == open(os.path.join(ROOT, "requirements-zero.lock")).read()
+    assert "requirements-zero.lock" not in seen["files"] and "requirements.txt" in seen["files"]

@@ -1,8 +1,9 @@
-# Deploy. Both targets are named here and tools/deploy.py has no default (--space is required):
+# Deploy. The target is named here and tools/deploy.py has no default (--space is required):
 #  - a tag `v*` runs the zero smoke (the Space's pinned stack, one query on the committed fixture layout) and the acceptance
 #    test (acceptance.yml, an L4 Job on the staging Space) on that commit and, when both pass, deploys the commit to the demo,
 #    the ZeroGPU Space rfick/disco-replay (`--zero`);
-#  - the Docker Space rfick/disco is deployed by hand only (workflow_dispatch, never on a tag), after the same acceptance test.
+#  - nothing else is deployed from here: the demo is the only release target (the staging Space the acceptance test runs on
+#    is deployed by acceptance.yml, for the test only).
 # Needs the repository secret HF_TOKEN (write access to the Space).
 name: deploy
 on:
@@ -51,19 +52,3 @@ jobs:
         run: |
           test -n "$HF_TOKEN" || { echo "no HF_TOKEN secret"; exit 1; }
           python tools/deploy.py --zero --space rfick/disco-replay --sha ${{ github.sha }}
-
-  docker:
-    if: github.event_name == 'workflow_dispatch'
-    needs: acceptance
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: pip install "huggingface_hub>=1.0"
-      - env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: |
-          test -n "$HF_TOKEN" || { echo "no HF_TOKEN secret"; exit 1; }
-          python tools/deploy.py --space rfick/disco --sha ${{ github.sha }}

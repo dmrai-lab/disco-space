@@ -352,14 +352,20 @@ class Disco(P.Source):
         return [pool, contact, fld]
 
 
-@functools.lru_cache(maxsize=2)
 def strands_path(cfg=None):
     """The DiSCo strand centrelines (``.tck``, voxel units; CC BY 4.0): ``[data] strands`` in the replay dataset
-    (``[data] pack``'s repository) at ``[data] pack_revision``, fetched into the Hub cache once."""
-    from huggingface_hub import hf_hub_download
+    (``[data] pack``'s repository) at ``[data] pack_revision``, fetched into the Hub cache once.
+
+    ``cfg`` is a dict, so it cannot be a cache key: the cache is on the three strings that name the file."""
     d = (cfg or P.config())["data"]
     repo = "/".join(d["pack"][len("hf://"):].split("/")[:2])
-    return hf_hub_download(repo, d["strands"], repo_type="dataset", revision=d["pack_revision"])
+    return _fetch_strands(repo, d["strands"], d["pack_revision"])
+
+
+@functools.lru_cache(maxsize=2)
+def _fetch_strands(repo, filename, revision):
+    from huggingface_hub import hf_hub_download
+    return hf_hub_download(repo, filename, repo_type="dataset", revision=revision)
 
 
 def strand_configuration(tck=None, shape=(40, 40, 40), *, angle_deg=30.0, share=0.10):

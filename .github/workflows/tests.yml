@@ -38,7 +38,7 @@ jobs:
           HF_HUB_DOWNLOAD_TIMEOUT: "30"
           HF_HUB_ETAG_TIMEOUT: "30"
         run: |
-          # Give the fork test its own page process. Other tests initialize CPU runtimes such as JAX in their parent.
-          pytest tests/test_repeat_request.py -q -o faulthandler_timeout=120 --durations=25
-          pytest tests -q --ignore=tests/test_acceptance.py --ignore=tests/test_repeat_request.py -o faulthandler_timeout=120 --durations=25
+          # One process for every test file. The tests that fork the compute worker of the page each run it in a fresh
+          # subprocess whose first import is the Space entry (tools/page_scenarios.py), never from this shared process.
+          pytest tests -q --ignore=tests/test_acceptance.py -o faulthandler_timeout=120 --durations=25
 

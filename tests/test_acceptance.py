@@ -12,7 +12,9 @@ else the Hub) and reads the pack's rows at the gate's voxels (``DISCO_PACK`` a l
 host every image streams the layout chunk by chunk (minutes per class), so it runs when asked:
 
     DISCO_GATE=1 DISCO_LAYOUT=/local/layout DISCO_PACK=/local/coefficients pytest tests/test_acceptance.py -s
-    DISCO_GATE=1 JAX_PLATFORMS=cuda XLA_FLAGS=--xla_gpu_deterministic_ops=true pytest tests/test_acceptance.py -s
+    DISCO_GATE=1 DISCO_BACKEND=torch pytest tests/test_acceptance.py -s
+
+The release runs it (the four identical calls of the entry among it) on an L4 Job on the torch backend, on the stack of ``requirements-zero.lock`` (tools/gate_job.py).
 
 The per-case worst difference and timings go to ``gate.json`` (``GATE_OUT``).
 """
@@ -50,7 +52,7 @@ def layout():
 
 @pytest.fixture(scope="module")
 def pack():
-    pk = R.open_pack(os.environ.get("DISCO_PACK") or CFG["data"]["pack"])
+    pk = R.open_pack(os.environ.get("DISCO_PACK") or CFG["data"]["pack"], revision=CFG["data"]["pack_revision"])
     return pk, R.gate_voxels(pk, CFG["gate"]["reference_voxels"])
 
 
@@ -102,6 +104,46 @@ def test_the_noiseless_pipeline_scores_within_the_references_band(layout):
     assert s["pearson_count"] >= CFG["gate"]["pearson_count_min"], s
     assert s["missed_pairs"] <= CFG["gate"]["missed_pairs_max"], s
     assert first.score["pearson_count"] == s["pearson_count"]
+
+
+def test_the_acceptance_query_through_the_pages_entry_scores_within_the_references_band(layout):
+    """The acceptance query as the ZeroGPU page runs it: DiSCo's own protocol, noiseless, at the config's tracking, through
+    ``space.app.run_pipeline`` on ``space.app.compute`` (the ZeroGPU path's own entry, without the ZeroGPU wrapper), on the
+    torch backend the Space runs: the same floor on Pearson and ceiling on missed pairs as the direct call above."""
+    import importlib.util
+    from space import app as A
+    assert P.backend(CFG) == "torch", "the acceptance job runs the backend the ZeroGPU Space runs (DISCO_BACKEND=torch)"
+    spec = importlib.util.spec_from_file_location("smoke_pinned", os.path.join(P.ROOT, "tools", "smoke_pinned.py"))
+    smoke = importlib.util.module_from_spec(spec); spec.loader.exec_module(smoke)
+    st = A._load()
+    assert not st["error"], st["error"]
+    args = list(smoke.query_args(A, st["cfg"], st["source"]))
+    # the run button's inputs: preset, n_b0, snr_on, snr, density, max_angle, step_mm, key, ...
+    args[0], args[2] = D.DISCO_364, False
+    args[4], args[5], args[6] = CFG["tracking"]["density"], CFG["tracking"]["max_angle"], CFG["tracking"]["step_mm"]
+    t0 = time.perf_counter(); last = None
+    for item in A.run_pipeline(A.compute, *args):
+        last = item
+    out = dict(zip(A.OUTPUTS, last))
+    s = out["result"]["A"]["score"]
+    _record("pipeline | run_pipeline, torch", dict(seconds=time.perf_counter() - t0, score=s, streamlines=int(out["result"]["A"]["n_streamlines"])))
+    assert s["pearson_count"] >= CFG["gate"]["pearson_count_min"], s
+    assert s["missed_pairs"] <= CFG["gate"]["missed_pairs_max"], s
+
+
+def test_four_identical_calls_in_one_session_through_the_entry_answer_identically():
+    """The failure the Space showed: the same request four times in one session, each call's compute in a worker forked from
+    the page's process, as ZeroGPU runs it. A fresh process (tools/hosted_four_calls.py) so that the page's process is the
+    Space's: the entry imported first, no torch work in it before the forks, on the card in the workers. All four answers
+    are identical (and the first is in the reference's band); a worker silent for 15 min is killed and named."""
+    import subprocess
+    import sys
+    out = subprocess.run([sys.executable, os.path.join(P.ROOT, "tools", "hosted_four_calls.py")], capture_output=True, text=True,
+                         timeout=1500, env=dict(os.environ, DISCO_BACKEND="torch"))
+    assert out.returncode == 0, out.stdout[-1500:] + out.stderr[-3000:]
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    _record("four calls | entry, forked workers", got)
+    assert got["calls"] == 4 and got["identical"] and got["in_band"], got
 
 
 @pytest.mark.parametrize("machine", [m["key"] for m in CFG["scanners"]["machines"]])

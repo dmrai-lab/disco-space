@@ -15,7 +15,7 @@ import time
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("space", nargs="?", default="rfick/disco")
+    ap.add_argument("space", nargs="?", default="rfick/disco-replay")
     ap.add_argument("--config", default=os.environ.get("DISCO_CONFIG", "config.toml"), help="the configuration in space/ the Space serves")
     ap.add_argument("--stream", action="store_true", help="print every stage update as it arrives")
     ap.add_argument("--preset", action="append", help="an acquisition to run (default: the first preset, then custom shells)")

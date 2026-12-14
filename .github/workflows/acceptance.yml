@@ -1,12 +1,19 @@
-# The acceptance test as a Hugging Face Job on an L4 (GitHub runners have no GPU): the commit is deployed to the
-# staging Space, whose image the Job runs (tools/deploy.py, tools/gate_job.py). A run is paid, so it runs at release
-# (called by deploy.yml before the Space is deployed) or by hand. Needs the repository secret HF_TOKEN (an account with
-# Jobs enabled and write access to the staging Space) and, optionally, the variable DISCO_STAGING_SPACE (default
-# rfick/disco-staging).
+# The acceptance test as a Hugging Face Job on an L4 (GitHub runners have no GPU), on the stack the release ships: the job
+# installs requirements-zero.lock verbatim, hashes required (the file the deploy stages as the Space's requirements.txt),
+# takes this commit's files from the repository archive and runs tests/test_acceptance.py on the torch backend, the
+# acceptance query through space.app.run_pipeline among it (tools/gate_job.py). No Space is deployed and no image is built.
+# A run is paid, so it runs at release (called by deploy.yml before the demo is deployed) or by hand. Needs the repository
+# secret HF_TOKEN (an account with Jobs enabled and read access to the layout).
 name: acceptance
 on:
   workflow_call: {}
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      timeout:
+        description: Hugging Face Job timeout in minutes (for example 45m; at most 45m, the runner job waiting for it is cut at 60 minutes)
+        type: string
+        required: true
+        default: "45m"
 
 concurrency:
   group: acceptance-l4
@@ -15,6 +22,9 @@ concurrency:
 jobs:
   l4:
     runs-on: ubuntu-latest
+    # The Hugging Face Job ends itself at its own timeout (45m by default, the input); this job only waits for it, so its
+    # limit (60) is that plus ~15 min for the checkout, the install and the log tail. A dispatch asking for more than 45m would be cut here.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,8 +34,7 @@ jobs:
       - name: the acceptance test on an L4 Job
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          STAGING: ${{ vars.DISCO_STAGING_SPACE || 'rfick/disco-staging' }}
+          GATE_TIMEOUT: ${{ inputs.timeout || '45m' }}
         run: |
           test -n "$HF_TOKEN" || { echo "no HF_TOKEN secret: the acceptance test cannot run"; exit 1; }
-          python tools/deploy.py --sha ${{ github.sha }} --space "$STAGING"
-          python tools/gate_job.py --space "$STAGING"
+          python tools/gate_job.py --repo ${{ github.repository }} --sha ${{ github.sha }} --timeout "$GATE_TIMEOUT"

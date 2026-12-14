@@ -1,6 +1,4 @@
-"""``build_brain_asset.py``'s pieces, on tiny synthetic data: merging shells, the mean b=0, the manifest payload and
-the checks sample are pure numpy/nibabel and run in every CI; the dmipy-fit MSMT-CSD fit itself needs cvxpy and is
-skipped when it is not installed (the offline build's own venv; not part of the Space's requirements.txt)."""
+"""Exercise the brain asset builder on tiny synthetic data, including its default CVXPY solver."""
 import json
 import os
 
@@ -171,11 +169,9 @@ def _single_tensor_attenuation(bvals_s_mm2, bvecs, eigenvalues_mm2_s, axis):
 
 
 def test_fit_msmt_csd_end_to_end_on_a_tiny_synthetic_volume():
-    """A smoke test of the dmipy-fit call itself (skipped if cvxpy is not installed): a few voxels of a synthetic
+    """A smoke test of the dmipy-fit call itself: a few voxels of a synthetic
     single-tensor-plus-isotropic signal (plain numpy, no dmipy-sim), checking only shapes and that the fractions
     come out non-negative."""
-    pytest.importorskip("cvxpy")
-
     rng = np.random.default_rng(0)
     n_dirs = 30
     dirs = rng.normal(size=(n_dirs, 3))

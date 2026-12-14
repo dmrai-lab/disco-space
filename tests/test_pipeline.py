@@ -9,6 +9,34 @@ from space.sources import disco as D
 CFG = P.config()
 
 
+def hub_paths_without_revision(table, where="config.toml"):
+    """The ``hf://`` values of a config table (nested tables too) whose table has no ``<key>_revision`` of 40 hex digits."""
+    out = []
+    for k, v in table.items():
+        if isinstance(v, dict):
+            out += hub_paths_without_revision(v, f"{where}[{k}]")
+        elif isinstance(v, str) and v.startswith("hf://"):
+            rev = table.get(f"{k}_revision")
+            if not (isinstance(rev, str) and len(rev) == 40 and set(rev) <= set("0123456789abcdef")):
+                out.append(f"{where}[{k}] = {v}")
+    return out
+
+
+def test_every_hub_path_of_the_config_names_a_revision():
+    assert hub_paths_without_revision(CFG) == []
+    assert {"columns", "pack"} <= {k for t in CFG.values() if isinstance(t, dict) for k, v in t.items() if isinstance(v, str) and v.startswith("hf://")}
+    assert P.columns_revision(CFG) == CFG["mode"]["columns_revision"] == CFG["data"]["pack_revision"]
+
+
+def test_a_hub_path_without_a_revision_is_caught():
+    """The plant: the full-mode columns' revision removed, and a branch name in place of a commit."""
+    import copy
+    bare = copy.deepcopy(CFG); del bare["mode"]["columns_revision"]
+    assert hub_paths_without_revision(bare) == [f"config.toml[mode][columns] = {CFG['mode']['columns']}"]
+    moving = copy.deepcopy(CFG); moving["data"]["pack_revision"] = "main"
+    assert hub_paths_without_revision(moving) == [f"config.toml[data][pack] = {CFG['data']['pack']}"]
+
+
 def test_the_config_names_every_shell_and_preset_shape():
     shapes = set(CFG["shapes"])
     assert {s["shape"] for s in CFG["disco"]["shells"]} <= shapes
@@ -449,7 +477,7 @@ def test_a_tractogram_writes_to_tck_and_reads_back(tmp_path):
 
 def test_the_csd_runs_on_the_configured_backend_alone(monkeypatch):
     """The FOD field (the response estimate and the fit) runs on the backend it is given: on ``jax`` nothing reaches
-    for PyTorch, which the Docker Space does not install."""
+    for PyTorch, which the JAX stack does not install."""
     import sys
     monkeypatch.setitem(sys.modules, "torch", None)            # any import of torch now fails
     p = P.Protocol((P.Shell("d12-D24", 1000, 30),))

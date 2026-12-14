@@ -1,0 +1,50 @@
+# The hash locks and the Space on them, on every pull request and push to main (free, CPU):
+#  - current: tools/lock.sh checks the ZeroGPU and asset builder locks against their inputs;
+#  - zero: the ZeroGPU Space's lock (Python 3.10, torch) installed with hashes required (pip refuses a file whose sha256
+#    is not in it), the page module imported, ONE query replayed through the page's own run button on the committed
+#    fixture layout (tests/fixtures/: 28 KB, made by tools/build_fixture_layout.py, not the 55 GB layout) and its answer
+#    compared with the stored one, structure exact and floats within the tolerance derived there (tools/smoke_pinned.py); the same job then shows the smoke FAILS on a
+#    changed stored answer.
+name: lock
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  current:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10      # uv resolves the two locks' inputs: not measured here (needs the index), a hang-bound, half the zero job's 20 min
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: tools/lock.sh --check
+
+  zero:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      JAX_PLATFORMS: cpu
+      DISCO_BACKEND: torch
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: install from the lock, hashes required
+        run: |
+          python -m pip install pip==26.3.1
+          pip install --require-hashes --no-deps -r requirements-zero.lock
+      - name: the Space on its pinned stack, one query on the fixture layout (CPU, anonymous)
+        run: python tools/smoke_pinned.py --lock requirements-zero.lock
+      - name: the page's process holds no JAX through a whole request (ZeroGPU forks its worker from it)
+        run: python tools/check_page_no_jax.py --zero
+      - name: the page recognises ZeroGPU's refusal of the worker's GPU handoff, built from the installed spaces
+        run: python tools/check_zero_handoff.py
+      - name: plant, a changed stored answer must fail the smoke
+        run: |
+          sed 's/^streamlines \([0-9]*\)/streamlines 1\1/' tests/fixtures/expected_answer.txt > "$RUNNER_TEMP/changed.txt"
+          if python tools/smoke_pinned.py --lock requirements-zero.lock --expected "$RUNNER_TEMP/changed.txt"; then
+            echo "the smoke passed against a changed stored answer" >&2; exit 1
+          fi

@@ -1,0 +1,3 @@
+# Additional dependencies for the brain asset and parcellation builders. Install alongside the ZeroGPU lock.
+dipy
+cvxpy>=1.3  # build_brain_asset.py uses dmipy-fit's CVXPY solver by default

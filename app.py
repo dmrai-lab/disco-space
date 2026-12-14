@@ -8,12 +8,22 @@ layout's packed words are streamed to the device a chunk at a time inside every 
 survives between calls),
 deterministic algorithms are on and TF32 off inside the call. The source's data come from the Hub at the config's
 revision, downloaded once when the container starts (the parent process loads it before the page serves; the forked
-GPU worker inherits it). ``spaces`` must be imported before torch."""
+GPU worker inherits it). ``spaces`` must be imported before torch. The page's process has one math thread (OMP / MKL / OpenBLAS = 1 in the
+environment before numpy or torch load, ``torch.set_num_threads(1)`` after) and runs no torch op before the fork."""
 import os
 
+# The page's process runs no torch or BLAS compute (the GPU worker, forked per call, does): no intra-op pool may exist in it,
+# because a pool's threads in the parent are what a forked child's first torch op can deadlock on. These are the entry's
+# first statements, before anything imports numpy or torch (tests/test_entry_threads.py pins their place).
+for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+    os.environ[_var] = "1"
+
+from space.forking import configure_fork_parent
+
+configure_fork_parent()
 os.environ.setdefault("DISCO_BACKEND", "torch")
 os.environ.setdefault("DISCO_RESIDENT", "0")             # the pool drops the device between calls: words streamed per call
-os.environ.setdefault("JAX_PLATFORMS", "cpu")            # jax is a library dependency here; it never sees the GPU
+os.environ.setdefault("JAX_PLATFORMS", "cpu")            # jax is a library dependency here; it never sees the GPU, and this process never imports it (docs/zerogpu-handoff.md)
 
 from space.limits import cap_threads, cap_affinity      # noqa: E402  (no numpy behind it)
 cap_threads()                                           # BLAS / OpenMP threads = the cgroup's CPU quota, not the 192 CPUs the pool shows
@@ -21,6 +31,8 @@ cap_affinity()                                          # and the CPUs the proce
 
 import spaces                                           # noqa: E402  (before torch, as ZeroGPU requires)
 import torch                                            # noqa: E402
+
+torch.set_num_threads(1)                                # no intra-op pool in the page's process (the worker's work is on the card)
 
 from space import app as A                              # noqa: E402
 
@@ -85,9 +97,14 @@ if __name__ == "__main__":
     from space import startlog
     from space.limits import cpu_quota
     from space.sources.disco import hub_blobs
-    startlog.start(cache=hub_blobs(A.P.config()["data"]), cpus=cpu_quota())  # a start that says what it is doing: the download, then the host arrays
-    st = A._load()                                       # the layout from the Hub, once per container, on the CPU side
-    startlog.stop(f"the source did not load: {st['error']}" if st.get("error") else f"the source loaded in {st['load_seconds']:.0f} s")
+    logger = startlog.start(cache=hub_blobs(A.P.config()["data"]), cpus=cpu_quota())
+    try:
+        st = A._load()                                   # the layout from the Hub, once per container, on the CPU side
+    finally:
+        startlog.stop()
+        logger.join()
+    print(f"start: the source did not load: {st['error']}" if st["error"] else
+          f"start: the source loaded in {st['load_seconds']:.0f} s", flush=True)
     demo = A.build(runner=gpu_runner)
     with demo:
         probe_out = gr.Textbox(visible=False)

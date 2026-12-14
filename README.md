@@ -1,20 +1,8 @@
----
-title: DiSCo replay to tractogram
-emoji: 🧠
-colorFrom: indigo
-colorTo: blue
-sdk: docker
-app_port: 7860
-pinned: false
-license: agpl-3.0
-short_description: DiSCo replay, any acquisition, a connectome, while you wait
----
-
 # The DiSCo Space
 
-The application behind the Hugging Face Space **rfick/disco** (to move to SubstrateCommons once the organisation has
-compute credits; dmrai-lab/dmipy-sim#505): the Docker
-image, the pinned dependency stack, the Gradio page, the acceptance gate, and the deploy workflow. The libraries
+The application behind the Hugging Face Space **rfick/disco-replay** (to move to SubstrateCommons once the organisation has
+compute credits; dmrai-lab/dmipy-sim#505): the
+pinned dependency stack, the Gradio page, the acceptance gate, and the deploy workflow. The libraries
 (dmipy-replay, dmipy-sim, dmipy-fit, dmipy-tract) stay free of all of it; this repository is the one place the world is pinned,
 to the released dmipy 3.0 line on PyPI.
 
@@ -48,17 +36,15 @@ dephasing phase at the echo, 0.10 rad in strand voxels at 3 T and 0.24 rad at 7 
 noise-free with the tiers switched on one at a time, A and B, and any layer's signal, its difference to the
 previous layer or B minus A, in the DWI or in the tensor's MD and FA, divided by the replay floor when asked.
 
-**Two modes, one image.** The hosted Spaces run in *demo* mode: the acquisition's pulse timing is one of a few
-stored waveforms (the time-segment layout, `SubstrateCommons/disco-time-segments`), so a run takes seconds and the b-values, directions, SNR, tissue and scanner stay free. The same image beside the
+**Two modes, one app.** The hosted Spaces run in *demo* mode: the acquisition's pulse timing is one of a few
+stored waveforms (the time-segment layout, `SubstrateCommons/disco-time-segments`), so a run takes seconds and the b-values, directions, SNR, tissue and scanner stay free. The same app beside the
 columnar pack runs in *full* mode: every run reads the pack, so δ, Δ, TE and a Camino `.scheme` upload are free,
-and a run takes minutes (the plan on screen says how many). The mode is the container's configuration:
+and a run takes minutes (the plan on screen says how many). The mode is the process's configuration:
 
 ```bash
-docker run -p 7860:7860 ghcr.io/dmrai-lab/disco-space                                   # demo: the stored classes
-docker run -p 7860:7860 -e DISCO_MODE=full -e DISCO_COLUMNS=hf://SubstrateCommons/disco-replay/disco \
-    ghcr.io/dmrai-lab/disco-space                                                        # full: the pack from the Hub
-docker run -p 7860:7860 -e DISCO_MODE=full -e DISCO_COLUMNS=/columns -v /path/to/disco:/columns:ro \
-    ghcr.io/dmrai-lab/disco-space                                                        # full: the pack on disk
+python -m space.app                                                                          # demo: the stored classes
+DISCO_MODE=full DISCO_COLUMNS=hf://SubstrateCommons/disco-replay/disco python -m space.app   # full: the pack from the Hub
+DISCO_MODE=full DISCO_COLUMNS=/path/to/disco python -m space.app                             # full: the pack on disk
 ```
 
 **The data path.** `SubstrateCommons/disco-time-segments` is the *time-segment layout* (dmipy-sim writes it, dmipy-replay reads it) of the v2 DiSCo walk
@@ -67,7 +53,7 @@ fields of 32-bit words, beside each sequence group's tier words (pool, gated con
 background words. A class is ONE waveform (`space/classes.py` builds it from `[shapes]` with dmipy-replay's sequence builders
 and checks it against the layout's partition at load): square-lobe PGSE classes, a stimulated echo, and the cosine
 OGSE at 50 Hz (a shaped term, its 200 T/m/s edges as built at b = 1000). A shell plays its class's waveform at its
-b-values and directions; the image streams the packed words to the device a chunk at a time and decodes them in the
+b-values and directions; the app streams the packed words to the device a chunk at a time and decodes them in the
 kernel (`[compute] resident = false`), so one class of the whole grid needs about 3.4 GB of anonymous memory on a CPU
 host. The presets are the paper's DiSCo flagship acquisitions, their gradient tables in `data/protocols/` (the files
 the paper replays). The gate (`tests/test_acceptance.py`) replays the pack the layout was contracted from
@@ -77,9 +63,11 @@ protocol bare / 3 T / 7 T and every preset.
 ## Layout
 
 ```
-Dockerfile, entrypoint.sh   python:3.11-slim, the pinned stack, ldconfig for the CUDA wheels, caches on /data (self-contained)
-Dockerfile.base / .space    the same split in two: the stack as ghcr.io/dmrai-lab/disco-space (image.yml), the app on top
-requirements.txt            the pins (the released dmipy 3.0 line from PyPI)
+requirements-zero.txt      the pins (the released dmipy 3.0 line from PyPI), the human-readable input
+requirements-zero.lock      the hash-locked Python 3.10 Space stack used by deploy, acceptance and CPU tests
+requirements-tools.txt      additional dependencies for the brain asset and parcellation builders
+requirements-tools.lock     hash-locked builder dependencies installed alongside the Space stack for CPU tests
+tests/fixtures/             the CI smoke's 28 KB fixture layout, its sha256 and stored answer (tools/build_fixture_layout.py makes all three; never published)
 space/config.toml           the DiSCo Space: dataset + layout revision, the timing classes, DiSCo's shells, presets, tracking, the gate
 space/brain.toml            the brain Space (DISCO_CONFIG=brain.toml): the asset, the pack menu, the timing classes, presets, the GPU budget
 space/pipeline.py           replay -> noise -> reconstruction -> track -> score, plain functions with timings; the Source interface
@@ -95,26 +83,26 @@ tests/test_acceptance.py    GPU + data: the gate (Pearson, missed pairs, the ref
 tests/test_brain.py         the brain source on its local fixture: the replay against dmipy-replay's Phantom, the page's chain
 tools/build_brain_fixture.py  the BATMAN subject in the brain asset's layout (local development fixture, never published)
 tools/measure_brain.py      the brain's costs per stage (the [budget] of brain.toml is refit from it)
-.github/workflows/gate.yml  the gate as a Hugging Face Job on an L4 (GitHub runners have no GPU)
-.github/workflows/image.yml the base image to GHCR on every change to the pins (the package must be public for HF to pull it)
+.github/workflows/tests.yml  the CPU tests on every pull request and push to main
+.github/workflows/acceptance.yml  the acceptance test as a Hugging Face Job on an L4 (GitHub runners have no GPU), on the zero lock, torch backend, through `space.app.run_pipeline`
+.github/workflows/deploy.yml  on a tag: the zero smoke and the acceptance test, then the demo (`--zero`, the lock as its requirements)
 ```
 
 ## Run it
 
-Deploy on the prebuilt base: `python tools/deploy.py --base-tag <commit sha or latest>` (a Space build then copies files
-instead of installing the stack; the gate job runs in the Space's own image either way). Measured 2026-09-29: the Space
-build on `ghcr.io/dmrai-lab/disco-space` takes 91 s (82 s pulling the base layers) against 5-8 min installing the stack
-from PyPI, and 61 s after the trim in `Dockerfile.base` (the unused nccl + nvshmem, cudnn's convolution engines and
-the packages' test suites: compressed image 3.68 -> 2.42 GB; the gate in the trimmed image reproduces the Pearson to
-the last digit, 0.9270634171621878, steady 18.4 s on an A10G). The app then needs another ~150 s to download the
-13 GB layout and compile before it serves, which is the storage item, not the image's.
+Deploy: the demo, `rfick/disco-replay`, is the only release target (`python tools/deploy.py --zero --space rfick/disco-replay`,
+run by `.github/workflows/deploy.yml` on a tag after the zero smoke and the acceptance test). The deploy stages
+`requirements-zero.lock` as the Space's `requirements.txt`, so the live Space installs the locked versions with their
+hashes (pip checks hashes by itself when a line carries one). The acceptance Job installs the same lock verbatim (hashes
+required) into a plain Python 3.10 image and runs the acceptance query through `space.app.run_pipeline` on the torch
+backend, so the gate tests what ships; there is no staging Space and nothing here builds a Docker image.
+The acceptance workflow uses a 45-minute Job timeout. A manual run can set `timeout` to a number of minutes such as `60m`.
 
 **Storage.** Both Spaces download the layout from the dataset at the config's pinned revision when their container
 starts, with the Hub library's `snapshot_download` (a large file in parallel pieces; dmipy-replay's own client fetches one
 connection a file, which took 13 minutes for the 54.7 GB layout on the ZeroGPU Space), restricted to the files
 dmipy-replay's `TimeSegmentLayout.files` names for the config's classes, and then open the layout from that local
-directory. The files land in the Hub cache, `$HF_HOME/hub` (else `~/.cache/huggingface/hub`): the Docker Space's image
-sets `HF_HOME=/data/hf`, on its own disk, the ZeroGPU parent process uses the default before the page serves; the start's
+directory. The files land in the Hub cache, `$HF_HOME/hub` (else `~/.cache/huggingface/hub`): the ZeroGPU parent process uses the default before the page serves; the start's
 progress lines name the directory they measure. A wake costs one download per container start, not per visitor; nothing is mounted. The Storage
 Bucket of the first deployment (`rfick/disco-space-data`) is retired by `tools/deploy.py`, which removes the
 `DISCO_MOMENTS` variable and any volume it finds. Measured 2026-09-29 (A10G, with the bucket): a wake without a
@@ -122,13 +110,16 @@ build served in 16 s and the first DiSCo 364 request after it answered in 86 s w
 measured on the next deploy.
 
 ```bash
-pip install -r requirements.txt
+pip install --require-hashes --no-deps -r requirements-zero.lock   # Linux x86_64, Python 3.10
 python -m space.app                              # http://localhost:7860; the layout downloads into dmipy-replay's cache
 pytest tests/test_pipeline.py                    # CPU
-JAX_PLATFORMS=cuda XLA_FLAGS=--xla_gpu_deterministic_ops=true pytest tests/test_acceptance.py -s   # the gate, on a GPU
+DISCO_GATE=1 DISCO_BACKEND=torch pytest tests/test_acceptance.py -s   # the gate, on a GPU
 ```
 
-**Determinism.** The image runs with `XLA_FLAGS=--xla_gpu_deterministic_ops=true` (the Dockerfile sets it): without it
+For asset building, install both locks with `pip install --require-hashes --no-deps -r requirements-zero.lock -r requirements-tools.lock`.
+Run `tools/lock.sh` after changing either input, and `tools/lock.sh --check` to verify both locks.
+
+**Determinism.** The JAX backend run with `XLA_FLAGS=--xla_gpu_deterministic_ops=true` (the earlier Docker image set it): without it
 the GPU scatter-add of the replay differs between runs by up to 5e-7 on the normalised signal, which the CSD
 amplifies to 1e-2 on the SH coefficients and the tracker into a few different streamlines (Pearson moved by 1e-5).
 With it two runs are bit-identical at a 7 % cost on the replay (2.48 s against 2.31 s on an L40S).
@@ -151,7 +142,7 @@ a queue on one card.
 **The SNR is defined at M0**, the bare signal of the fullest water voxel, and each voxel's noise follows its own
 b = 0 signal: on DiSCo 364 at 3 T with every tier the b = 0 signal is 0.32–0.38 of M0 (T2 near TE, the walls'
 contact in the densest strand voxels), so SNR 30 at M0 is SNR 11 at b = 0 and the connectome's Pearson vs strand
-count goes from 0.924 (bare, or SNR 80 at M0) to 0.912; noiseless it is 0.927 (measured on an L40S, 2026-09-30). Deploy with `tools/deploy.py --zero`
+count goes from 0.924 (bare, or SNR 80 at M0) to 0.912; noiseless it is 0.927 (measured on an L40S, 2026-09-30). Deploy with `tools/deploy.py --zero --space rfick/disco-replay`
 (`README-zero.md`, `requirements-zero.txt`, the root `app.py`).
 
 **The brain Space** (`rfick/brain-zero`, disco-space#8) is this repository deployed with
@@ -207,9 +198,9 @@ protocol:
 
 Score on both: Pearson 0.927 vs strand count, 0.929 vs cross-sectional area; 120 of 120 pairs connected, 0 missed;
 the replay within 2.0e-7 of the published bare reference (K = 64 bands, band error 1.4e-4 against the pack's floor
-4.8e-3). The L4 run is the gate job in the Space's own image (`tools/gate_job.py`, 2026-09-29).
+4.8e-3). That L4 run was the gate job in the former Docker Space's image on the JAX backend (2026-09-29); the gate job now runs on the zero lock, torch backend (`tools/gate_job.py`).
 
-**Live Space** (not re-measured on the dmipy 3.0 line; `rfick/disco`, A10G small after two "not enough hardware capacity" failures on the L4 on 2026-09-29,
+**Live Space** (not re-measured on the dmipy 3.0 line; the former Docker Space `rfick/disco`, A10G small after two "not enough hardware capacity" failures on the L4 on 2026-09-29,
 through its API with `tools/live.py`): first request after a cold start 150 s wall (layout on the device 104 s
 once per process, then 49.6 s for DiSCo 364 at SNR 30 including every compile: replay 9.4, noise 1.1, CSD 6.5,
 tracking 32.4, score 0.3; Pearson 0.924 / 0.926). A custom two-shell protocol (77 measurements) right after: 34 s

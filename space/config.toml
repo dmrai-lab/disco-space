@@ -156,9 +156,10 @@ delivery_per_meas = 0.0036   # s per measurement per replay: bore.delivered_mome
 [mode]
 mode = "demo"
 columns = "hf://SubstrateCommons/disco-replay/disco"
+columns_revision = "b06eb4179a99ef885af73de1ddfbc2f3c230de37"   # the replay dataset revision full mode reads the pack at: [data] pack_revision, the one the acceptance reference reads (every hf:// path in this file names its revision, tests/test_pipeline.py)
 workers = 16
 
-# The compute backend: jax (the reference; the Docker Space) or torch (Hugging Face's shared GPU pool, disco-space#2);
+# The compute backend: jax (the reference) or torch (the ZeroGPU Space's backend and the acceptance job's, Hugging Face's shared GPU pool, disco-space#2);
 # DISCO_BACKEND in the environment overrides. resident = false streams the layout's packed words to the device a
 # chunk at a time on every image (nothing kept: a pool that drops the device between calls, a GPU smaller than one
 # class's columns, a CPU host); true keeps the columns an image reads on the device across calls.

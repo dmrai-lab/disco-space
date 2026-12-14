@@ -1,0 +1,6 @@
+{
+ "spaces": [
+  {"id": "rfick/disco-replay", "public": true, "required": true, "probe": "replay_probe.json"},
+  {"id": "rfick/brain-zero", "public": true, "required": false}
+ ]
+}

@@ -144,6 +144,8 @@ def test_four_identical_calls_in_one_session_through_the_entry_answer_identicall
     got = json.loads(out.stdout.strip().splitlines()[-1])
     _record("four calls | entry, forked workers", got)
     assert got["calls"] == 4 and got["identical"] and got["in_band"], got
+    # the connectivity matrix of every answer is not all zero (checked in the tool, tools/acceptance_checks.py; its counts here)
+    assert len(got["connections"]) == 4 and all(c > 0 for c in got["connections"]), got
 
 
 @pytest.mark.parametrize("machine", [m["key"] for m in CFG["scanners"]["machines"]])

@@ -1,7 +1,7 @@
-"""The acceptance gate tests WHAT SHIPS: the L4 Job installs the very file the deploy stages as the Space's
-``requirements.txt`` (the zero lock, hashes required), runs the torch backend through ``space.app.run_pipeline``, and no
-Docker variant or staging Space is named anywhere in the repository."""
+"""The L4 Job installs the Space's staged requirements, checks the installed wheels against the lock,
+and runs the torch backend through ``space.app.run_pipeline``."""
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -23,28 +23,53 @@ def _tool(name):
 
 
 def _installs(script):
-    """The ``pip install`` lines of the job script (the pip self-pin aside): the lock's, the test tooling's."""
+    """The ``pip install`` lines after pip itself is pinned."""
     return [l.strip() for l in script.splitlines() if l.strip().startswith("pip install")]
 
 
-def _lock_install(script):
-    (line,) = [l for l in _installs(script) if " -r " in l]
-    return line
-
-
-def test_the_job_installs_the_deploys_staged_requirements_verbatim_with_hashes_required():
+def test_the_job_installs_staged_pins_verbatim_and_the_startup_check_holds_the_hashes(tmp_path):
     gate, deploy = _tool("gate_job"), _tool("deploy")
-    line = _lock_install(gate.script("o/r", SHA))
-    assert "--require-hashes" in line and "--no-deps" in line
-    named = re.search(r" -r (\S+)", line).group(1)
-    assert named == gate.LOCK == deploy.ZERO_LOCK == "requirements-zero.lock"
-    with open(os.path.join(ROOT, named)) as f:
-        installed = f.read()
-    # what the deploy stages as the Space's requirements.txt, for the demo and the brain Space alike
-    assert installed == deploy.zero_requirements(ROOT, deploy.DEFAULT_CONFIG) == deploy.zero_requirements(ROOT, "brain.toml")
+    body = gate.script("o/r", SHA)
+    (install,) = [line for line in _installs(body) if " -r " in line]
+    assert re.findall(r" -r (\S+)", install) == ["requirements.txt"]
+    assert "--no-deps" in install.split()
+    assert "--require-hashes" not in install.split()
+    assert '--report "$DISCO_ZERO_INSTALL_REPORT"' in install
+
+    before_install, after_install = body.split(f"\n{install}\n")
+    _, stage = before_install.split("\ncd /app\n")
+    startup = 'python -c "import app"'
+    _, _, through_startup = after_install.partition(f"\n{startup}\n")
+    assert through_startup and "pytest tests/test_acceptance.py" in through_startup
+
+    # Give the real entry installed metadata and a wheel digest outside the lock.
+    name, version, _ = deploy.read_lock(Path(ROOT, deploy.ZERO_LOCK))[0]
+    normalized = name.replace("-", "_")
+    dist = tmp_path / f"{normalized}-{version}.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="utf-8")
+    digest = "0" * 64
+    report = {"version": "1", "install": [{
+        "metadata": {"name": name, "version": version},
+        "download_info": {
+            "url": f"https://example.org/{normalized}-{version}-py3-none-any.whl",
+            "archive_info": {"hashes": {"sha256": digest}},
+        },
+    }]}
+    (tmp_path / "zero-install.json").write_text(json.dumps(report), encoding="utf-8")
+    env = dict(os.environ, PATH=f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}", PYTHONPATH=ROOT)
+    env.pop("SPACE_ID", None)
+    env.pop("DISCO_ZERO_INSTALL_REPORT", None)
+    result = subprocess.run(["bash", "-e", "-c", stage + "\n" + startup], cwd=tmp_path,
+                            env=env, capture_output=True, text=True)
+    staged = (tmp_path / "requirements.txt").read_bytes()
+    for config in (deploy.DEFAULT_CONFIG, "brain.toml"):
+        assert staged == deploy.zero_requirements(ROOT, config).encode("utf-8")
+    assert result.returncode == 1
+    assert f"zero_lock_mismatch: {name} installed {version} / {digest}, locked {version}" in result.stderr
 
 
-def test_the_job_installs_nothing_beside_the_lock_but_pinned_test_tooling_without_dependencies():
+def test_the_job_installs_nothing_beside_the_staged_pins_but_pinned_test_tooling_without_dependencies():
     others = [l for l in _installs(_tool("gate_job").script("o/r", SHA)) if " -r " not in l]
     assert len(others) == 1 and "--no-deps" in others[0]
     pkgs = re.findall(r"\b([A-Za-z][\w.-]*)==", others[0])

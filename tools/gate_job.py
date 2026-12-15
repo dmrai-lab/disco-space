@@ -1,9 +1,10 @@
-"""The acceptance gate as a Hugging Face Job on an L4, on the stack the release ships: the job installs
-``requirements-zero.lock`` verbatim with the hashes required (the file :mod:`tools.deploy` stages as the Space's
-``requirements.txt``), takes the commit's files from the repository archive, and runs ``tests/test_acceptance.py`` on the
-torch backend (``DISCO_BACKEND=torch``), among it the acceptance query through ``space.app.run_pipeline`` (the ZeroGPU
+"""The acceptance gate as a Hugging Face Job on an L4, on the stack the release ships: the job takes the commit's
+files from the repository archive and installs the exact pins :mod:`tools.deploy` stages as ``requirements.txt``.
+The ZeroGPU entry checks the installed versions and the pip report's wheel hashes against the lock before the job
+runs ``tests/test_acceptance.py`` on the torch backend (``DISCO_BACKEND=torch``), including the acceptance query through
+``space.app.run_pipeline`` (the ZeroGPU
 path's own entry, without the ZeroGPU wrapper). No Space is deployed and no image is built: the job runs the public
-``python`` image and installs the lock into it. The job prints ``gate.json``; this script starts it, waits, prints its log
+``python`` image. The job prints ``gate.json``; this script starts it, waits, prints its log
 and exits with the job's outcome. The layout is read from the Hub with the caller's token, passed as the job secret
 ``HF_TOKEN``.
 
@@ -18,7 +19,6 @@ import sys
 import time
 
 IMAGE = "python:3.10-slim"            # the Python of the ZeroGPU image, which the lock is resolved for (tools/lock.sh)
-LOCK = "requirements-zero.lock"
 PIP = "pip==26.3.1"
 TOOLING = "pytest==9.2.0 pluggy==1.7.0 iniconfig==2.3.1"   # test tooling, pinned, installed without dependencies (the lock holds the rest)
 
@@ -33,13 +33,23 @@ with urllib.request.urlopen(url, timeout=120) as r:
 os.rename("/work/" + os.listdir("/work")[0], "/app")
 PY
 cd /app
-pip install -q --retries 10 --require-hashes --no-deps -r __LOCK__
+python - <<'PY'
+from pathlib import Path
+
+from tools.deploy import DEFAULT_CONFIG, ROOT, zero_requirements
+
+Path("requirements.txt").write_text(zero_requirements(ROOT, DEFAULT_CONFIG), encoding="utf-8")
+PY
+export DISCO_ZERO_INSTALL_REPORT="$PWD/zero-install.json"
+# Reinstall any already-satisfied pins so pip reports every wheel in the staged requirements.
+pip install -q --retries 10 --no-deps --force-reinstall --report "$DISCO_ZERO_INSTALL_REPORT" -r requirements.txt
 pip install -q --retries 10 --no-deps __TOOLING__
+python -c "import app"
 python -c "import torch; assert torch.cuda.is_available(), 'no GPU in the job'; print('devices', torch.cuda.get_device_name(0))"
 DISCO_GATE=1 DISCO_BACKEND=torch HF_HOME=/tmp/hf DMIPY_REPLAY_CACHE=/tmp/replay \
   GATE_OUT=/tmp/gate.json PYTHONPATH=/app pytest tests/test_acceptance.py -s -q -p no:cacheprovider
 echo "=== gate.json"; cat /tmp/gate.json; echo; echo "=== GATE PASSED"
-'''.replace("__PIP__", PIP).replace("__LOCK__", LOCK).replace("__TOOLING__", TOOLING)
+'''.replace("__PIP__", PIP).replace("__TOOLING__", TOOLING)
 
 
 def script(repo, sha):
@@ -70,7 +80,7 @@ def main(argv=None):
     api = HfApi(token=token)
     job = api.run_job(image=IMAGE, command=["bash", "-c", body], secrets={"HF_TOKEN": token}, flavor=a.flavor,
                       timeout=a.timeout, name=f"disco-space-gate-{a.sha[:8]}")
-    print(f"job {job.id} on {a.flavor}: {a.repo} at {a.sha}, the stack of {LOCK}", flush=True)
+    print(f"job {job.id} on {a.flavor}: {a.repo} at {a.sha}, installing the staged pins", flush=True)
     t0 = time.time()
     done = api.wait_for_job(job.id, poll_interval=15)
     stage = done.status.stage

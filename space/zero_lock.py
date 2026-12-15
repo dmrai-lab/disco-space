@@ -11,6 +11,10 @@ PIN = re.compile(r"([a-zA-Z0-9][a-zA-Z0-9_.-]*)==([a-zA-Z0-9][a-zA-Z0-9.!+_-]*)"
 SHA256 = re.compile(r"--hash=sha256:([a-f0-9]{64})")
 
 
+def canonical_name(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 def read_lock(path):
     """Return (name, version, archive hashes) in lock order."""
     pins = []
@@ -25,7 +29,7 @@ def read_lock(path):
         if match is None or not hashes or not all(hashes):
             raise SystemExit(f"zero_lock_invalid: {path.name}: {pin}")
         name, version = match.groups()
-        canonical = re.sub(r"[-_.]+", "-", name).lower()
+        canonical = canonical_name(name)
         if canonical in seen:
             raise SystemExit(f"zero_lock_invalid: {path.name}: duplicate {name}")
         seen.add(canonical)
@@ -35,12 +39,9 @@ def read_lock(path):
     return pins
 
 
-def installed_wheel_sha256(dist):
-    """Read the installer-recorded archive digest for a direct wheel install."""
-    # RECORD hashes extracted files. PEP 610 records the archive itself, but
-    # index installs by name do not write direct_url.json.
+def wheel_sha256(origin):
+    """Extract the archive digest from pip's origin data for a wheel."""
     try:
-        origin = json.loads(dist.read_text("direct_url.json") or "{}")
         url = origin["url"]
         if isinstance(url, str) and urlsplit(url).path.endswith(".whl"):
             archive = origin["archive_info"]
@@ -52,13 +53,41 @@ def installed_wheel_sha256(dist):
                     return None
             if re.fullmatch(r"[a-f0-9]{64}", digest):
                 return digest
-    except (OSError, AttributeError, KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, TypeError, ValueError):
         pass
     return None
 
 
-def check_zero_lock(path):
+def installed_wheel_sha256(dist):
+    """Read the installer-recorded archive digest for a direct wheel install."""
+    # RECORD hashes extracted files. Index installs by name omit direct_url.json.
+    try:
+        return wheel_sha256(json.loads(dist.read_text("direct_url.json") or "{}"))
+    except (OSError, ValueError):
+        return None
+
+
+def report_wheel_hashes(path):
+    """Read wheel provenance from the pip invocation that installed the staged pins."""
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if report["version"] != "1":
+            raise ValueError(f"unsupported report version {report['version']!r}")
+        wheels = {}
+        for item in report["install"]:
+            metadata = item["metadata"]
+            key = canonical_name(metadata["name"]), metadata["version"]
+            if key in wheels:
+                raise ValueError(f"duplicate distribution {metadata['name']}")
+            wheels[key] = wheel_sha256(item["download_info"])
+    except (OSError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise SystemExit(f"zero_install_report_invalid: {path.name}: {exc}") from None
+    return wheels
+
+
+def check_zero_lock(path, *, install_report=None):
     """Refuse startup when any locked pin lacks matching install evidence."""
+    report_hashes = report_wheel_hashes(install_report) if install_report is not None else None
     for name, version, hashes in read_lock(path):
         try:
             dist = metadata.distribution(name)
@@ -66,7 +95,10 @@ def check_zero_lock(path):
             raise SystemExit(f"zero_lock_mismatch: {name} installed missing, locked {version}") from None
         if dist.version != version:
             raise SystemExit(f"zero_lock_mismatch: {name} installed {dist.version}, locked {version}")
-        digest = installed_wheel_sha256(dist)
+        if report_hashes is None:
+            digest = installed_wheel_sha256(dist)
+        else:
+            digest = report_hashes.get((canonical_name(name), version))
         if digest not in hashes:
             expected = ", ".join(hashes)
             installed = digest if digest is not None else "wheel archive SHA-256 unavailable"

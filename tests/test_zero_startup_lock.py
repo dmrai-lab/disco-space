@@ -27,7 +27,7 @@ def installed(monkeypatch):
         distributions[name] = SimpleNamespace(version=version, origin=origin)
         dist = distributions[name]
         dist.read_text = lambda filename, dist=dist: (
-            json.dumps(dist.origin) if filename == "direct_url.json" else None
+            json.dumps(dist.origin) if filename == "direct_url.json" and dist.origin is not None else None
         )
 
     def distribution(name):
@@ -78,3 +78,29 @@ def test_startup_refuses_missing_distribution_by_package(installed):
     del installed[PACKAGE]
     with pytest.raises(SystemExit, match=rf"zero_lock_mismatch: {PACKAGE} installed missing"):
         zero_lock.check_zero_lock(LOCK)
+
+
+@pytest.mark.parametrize("evidence", ["matching", "changed hash", "missing wheel", "source archive"])
+def test_index_install_report_holds_the_locked_wheel_hashes(installed, tmp_path, evidence):
+    entries = {}
+    for name, dist in installed.items():
+        entries[name] = {
+            "metadata": {"name": name.replace("-", "_"), "version": dist.version},
+            "download_info": dist.origin,
+        }
+        dist.origin = None  # index installs have no direct_url.json with wheel provenance
+
+    if evidence == "changed hash":
+        entries[PACKAGE]["download_info"]["archive_info"]["hashes"]["sha256"] = "0" * 64
+    elif evidence == "missing wheel":
+        del entries[PACKAGE]
+    elif evidence == "source archive":
+        entries[PACKAGE]["download_info"]["url"] = "https://example.org/source.tar.gz"
+    report = tmp_path / "zero-install.json"
+    report.write_text(json.dumps({"version": "1", "install": list(entries.values())}), encoding="utf-8")
+
+    if evidence == "matching":
+        zero_lock.check_zero_lock(LOCK, install_report=report)
+    else:
+        with pytest.raises(SystemExit, match=rf"zero_lock_mismatch: {PACKAGE} "):
+            zero_lock.check_zero_lock(LOCK, install_report=report)

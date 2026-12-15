@@ -94,12 +94,12 @@ Deploy: the demo, `rfick/disco-replay`, is the only release target (`python tool
 run by `.github/workflows/deploy.yml` on a tag after the zero smoke and the acceptance test). The deploy stages exact
 pins from `requirements-zero.lock` as `requirements.txt`, and runs the ZeroGPU builder's combined pip resolution in a
 fresh Python 3.10 environment before upload. The lock also ships for the entry's installed version and wheel archive
-SHA-256 checks. The current lock pins `torch==2.14.1`, which conflicts with the builder's `torch<=2.13.0`.
+SHA-256 checks. The current lock pins `torch==2.13.0`, within the builder's `torch<=2.13.0` constraint.
 Startup requires wheel archive provenance. Pip records it in `direct_url.json` for direct wheel installs with a recorded
 SHA-256. The builder's index installs by name with `--no-cache-dir` do not supply that evidence.
-The acceptance Job installs the lock verbatim with hashes required into a plain Python 3.10 image and runs the
-acceptance query through `space.app.run_pipeline` on the torch
-backend, so the gate tests what ships; there is no staging Space and nothing here builds a Docker image.
+The acceptance Job installs the staged `requirements.txt` into a plain Python 3.10 image with `--no-deps`.
+It supplies pip's install report to the ZeroGPU entry, which checks the installed versions and wheel archive
+hashes against the lock before the acceptance query runs through `space.app.run_pipeline` on the torch backend.
 The acceptance workflow uses a 45-minute Job timeout. A manual run can set `timeout` to a number of minutes such as `60m`.
 
 **Storage.** Both Spaces download the layout from the dataset at the config's pinned revision when their container

@@ -75,7 +75,7 @@ def staged(monkeypatch, tmp_path):
         assert command == [
             str(requirements.parent.parent / "preflight" / "bin" / "python"), "-m", "pip",
             "install", "--no-cache-dir", "-r", str(requirements), "torch<=2.13.0",
-            "gradio[oauth,mcp]==6.28.0", "uvicorn>=0.14.0", "websockets>=10.4", "spaces==0.53.0",
+            "gradio[oauth,mcp]==6.28.0", "uvicorn>=0.14.0", "websockets>=10.4", "spaces==0.52.1", "requests",
             "--dry-run", "--report", str(requirements.parent.parent / "preflight.json"),
         ]
         return subprocess.CompletedProcess(command, 0, "", "")
@@ -162,6 +162,33 @@ def test_the_wait_polls_until_the_stage_leaves_the_build_stages(staged, monkeypa
     assert [e[1] for e in events if e[0] == "stage"] == ["BUILDING", "BUILDING", "RUNNING"]
     assert log_calls == []
     assert "stage RUNNING" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("waiting", ["RUNNING_BUILDING", "APP_STARTING", "RUNNING_APP_STARTING"])
+def test_the_wait_keeps_waiting_through_the_stages_that_are_still_building(staged, monkeypatch, tmp_path, waiting):
+    d, events, log_calls, _ = staged
+    _install_api(monkeypatch, ["BUILDING", waiting, waiting, "RUNNING"], events)
+    assert d.main(_argv(d, tmp_path)) is None
+    assert [e[1] for e in events if e[0] == "stage"] == ["BUILDING", waiting, waiting, "RUNNING"]
+    assert log_calls == []
+
+
+@pytest.mark.parametrize("waiting", ["RUNNING_BUILDING", "APP_STARTING", "RUNNING_APP_STARTING"])
+def test_a_build_error_after_a_still_building_stage_saves_the_logs(staged, monkeypatch, tmp_path, waiting):
+    d, events, log_calls, _ = staged
+    _install_api(monkeypatch, [waiting, "BUILD_ERROR"], events)
+    with pytest.raises(SystemExit, match="deploy_build_failed: BUILD_ERROR; logs: "):
+        d.main(_argv(d, tmp_path))
+    assert (tmp_path / "logs" / "build.log").read_bytes() == BUILD_SSE
+    assert [url.rsplit("/", 1)[1] for url, _ in log_calls] == ["build", "run"]
+
+
+def test_a_paused_space_is_not_a_success_and_saves_the_logs(staged, monkeypatch, tmp_path):
+    d, events, log_calls, _ = staged
+    _install_api(monkeypatch, ["PAUSED"], events)
+    with pytest.raises(SystemExit, match="deploy_build_failed: PAUSED; logs: "):
+        d.main(_argv(d, tmp_path))
+    assert len(log_calls) == 2
 
 
 def test_a_success_stage_captures_no_logs_and_exits_zero(staged, monkeypatch, tmp_path, capsys):

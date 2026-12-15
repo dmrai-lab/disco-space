@@ -30,14 +30,48 @@ def _pins(text):
     return out
 
 
-def test_staged_requirements_equal_the_ordered_lock_pins_without_hashes():
+def test_staged_requirements_equal_the_ordered_lock_pins_without_hashes_or_builder_owned_names():
     d = _deploy()
     lock = open(os.path.join(ROOT, "requirements-zero.lock")).read()
     shipped = d.zero_requirements(ROOT, d.DEFAULT_CONFIG)
     pins = _pins(lock)
-    assert shipped == "".join(f"{name}=={version}\n" for name, (version, _) in pins.items())
+    assert shipped == "".join(f"{name}=={version}\n" for name, (version, _) in pins.items()
+                              if name not in d.BUILDER_OWNED_NAMES)
     assert "--hash" not in shipped
-    assert pins["spaces"][0] == "0.53.0" and pins["gradio"][0] == "6.28.0"
+    assert pins["gradio"][0] == "6.28.0"
+
+
+def test_staged_requirements_contain_no_builder_owned_name():
+    d = _deploy()
+    shipped = d.zero_requirements(ROOT, d.DEFAULT_CONFIG)
+    assert {"spaces", "gradio"} <= set(d.BUILDER_OWNED_NAMES)
+    assert d.builder_owned_in(shipped) == []
+    assert "torch==" in shipped and not re.search(r"^(spaces|gradio)==", shipped, re.M)
+
+
+def test_the_lock_gradio_equals_the_readme_sdk_version():
+    lock = _pins(open(os.path.join(ROOT, "requirements-zero.lock")).read())
+    for readme in ("README-zero.md", "README-brain-zero.md"):
+        sdk = re.search(r"^sdk_version:\s*(\S+)", open(os.path.join(ROOT, readme)).read(), re.M)[1]
+        assert lock["gradio"][0] == sdk, readme
+
+
+def test_the_preflight_command_is_the_builders_and_every_exact_pin_in_it_is_builder_owned():
+    d = _deploy()
+    assert d.ZERO_BUILDER_EXTRAS == ("uvicorn>=0.14.0", "websockets>=10.4", "spaces==0.52.1", "requests")
+    exact = {re.match(r"[A-Za-z0-9_.-]+", spec)[0] for spec in (*d.ZERO_BUILDER_EXTRAS, "gradio[oauth,mcp]==x") if "==" in spec}
+    assert exact <= set(d.BUILDER_OWNED_NAMES)
+
+
+def test_the_preflight_refuses_staged_requirements_naming_a_builder_owned_package(monkeypatch, tmp_path):
+    d = _deploy()
+    monkeypatch.setattr(d.subprocess, "run", lambda *a, **k: pytest.fail("the refusal comes before any pip run"))
+    staged = tmp_path / "upload"
+    staged.mkdir()
+    (staged / "README.md").write_text("---\nsdk_version: 6.28.0\n---\n")
+    (staged / "requirements.txt").write_text("numpy==2.0.0\nSpaces==0.53.0\n")
+    with pytest.raises(SystemExit, match=r"builder-owned packages: spaces"):
+        d.zero_preflight(staged, tmp_path)
 
 
 def test_the_floating_input_is_not_what_ships():
@@ -75,7 +109,7 @@ def offline_pip(monkeypatch, tmp_path):
         assert command == [
             str(requirements.parent.parent / "preflight" / "bin" / "python"), "-m", "pip",
             "install", "--no-cache-dir", "-r", str(requirements), "torch<=2.13.0",
-            "gradio[oauth,mcp]==6.28.0", "uvicorn>=0.14.0", "websockets>=10.4", "spaces==0.53.0",
+            "gradio[oauth,mcp]==6.28.0", "uvicorn>=0.14.0", "websockets>=10.4", "spaces==0.52.1", "requests",
             "--dry-run", "--report", str(requirements.parent.parent / "preflight.json"),
         ]
         if "--hash=" in requirements.read_text(encoding="utf-8"):
@@ -108,7 +142,7 @@ def test_main_stages_pins_and_lock_and_preflights_before_upload(monkeypatch, off
         def delete_space_variable(self, *a, **k): pass
         def delete_space_volumes(self, *a, **k): pass
         def get_space_runtime(self, *a, **k):
-            class R: stage = "stub"
+            class R: stage = "RUNNING"
             return R()
     monkeypatch.setattr(huggingface_hub, "HfApi", Api)
     monkeypatch.delenv("HF_TOKEN", raising=False)
@@ -129,7 +163,7 @@ def test_hashed_staging_is_refused_before_upload(monkeypatch, offline_pip):
     def refuse_hub(*args, **kwargs):
         pytest.fail("hashed staging reached the Hub client")
 
-    lock = Path(ROOT, "requirements-zero.lock").read_text(encoding="utf-8")
+    lock = "torch==2.13.0 \\\n    --hash=sha256:" + "0" * 64 + "\n"
     monkeypatch.setattr(d, "zero_requirements", lambda root, config: lock)
     monkeypatch.setattr(huggingface_hub, "HfApi", refuse_hub)
     with pytest.raises(SystemExit, match=r"(?s)zero_preflight: pip failed.*Hashes are required .* for torch"):

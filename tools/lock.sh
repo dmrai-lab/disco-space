@@ -1,7 +1,7 @@
 #!/bin/bash
 # The hash-locked stack of the ZeroGPU Space (torch), Python 3.10 (the ZeroGPU image's Python; its README python_version is
 # ignored), resolved with uv from requirements-zero.txt into requirements-zero.lock, every distribution with its sha256, for
-# linux x86_64 (glibc >= 2.28). The deploy stages it as the Space's requirements.txt, and the zero smoke and acceptance job
+# linux x86_64 (glibc >= 2.28). The deploy derives the Space's requirements.txt pins, and the zero smoke and acceptance job
 # install it verbatim. The CPU tests also install requirements-tools.lock, which adds the asset builders' dependencies.
 #
 #     tools/lock.sh           re-resolve (the pins already in the lock are kept where the input still allows them, so only

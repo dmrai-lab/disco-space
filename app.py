@@ -18,6 +18,12 @@ import os
 for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ[_var] = "1"
 
+if __name__ == "__main__" or "SPACE_ID" in os.environ:
+    from pathlib import Path
+    from space.zero_lock import ZERO_LOCK, check_zero_lock
+
+    check_zero_lock(Path(__file__).with_name(ZERO_LOCK))
+
 from space.forking import configure_fork_parent
 
 configure_fork_parent()

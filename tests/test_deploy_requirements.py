@@ -1,8 +1,9 @@
-"""What the ZeroGPU deploy ships as the Space's ``requirements.txt`` is the hash lock (``requirements-zero.lock``), not the floating
-input (``requirements-zero.txt``): the live Space installs the versions the smoke ran on, each with its sha256."""
+"""Exercise ZeroGPU staging and the combined pip command without a network."""
 import importlib.util
 import os
 import re
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -29,14 +30,14 @@ def _pins(text):
     return out
 
 
-def test_the_uploaded_requirements_equal_the_locks_pins_with_their_hashes():
+def test_staged_requirements_equal_the_ordered_lock_pins_without_hashes():
     d = _deploy()
     lock = open(os.path.join(ROOT, "requirements-zero.lock")).read()
     shipped = d.zero_requirements(ROOT, d.DEFAULT_CONFIG)
-    assert shipped == lock
-    pins = _pins(shipped)
+    pins = _pins(lock)
+    assert shipped == "".join(f"{name}=={version}\n" for name, (version, _) in pins.items())
+    assert "--hash" not in shipped
     assert pins["spaces"][0] == "0.53.0" and pins["gradio"][0] == "6.28.0"
-    assert all(h for _, h in pins.values()), "every shipped pin carries its sha256"
 
 
 def test_the_floating_input_is_not_what_ships():
@@ -61,15 +62,44 @@ def test_a_configuration_with_pins_outside_the_lock_is_refused(tmp_path):
         d.zero_requirements(str(tmp_path), "x.toml")
 
 
-def test_main_stages_the_lock_as_requirements_txt(tmp_path, monkeypatch):
-    """``main --zero`` through a stub Hub client: the folder it uploads has the lock's text as requirements.txt."""
+@pytest.fixture
+def offline_pip(monkeypatch, tmp_path):
+    d = _deploy()
+    invocations = []
+
+    def run(command, *, capture_output, text):
+        invocations.append(command)
+        if command[2] == "venv":
+            return subprocess.CompletedProcess(command, 0, "", "")
+        requirements = Path(command[command.index("-r") + 1])
+        assert command == [
+            str(requirements.parent.parent / "preflight" / "bin" / "python"), "-m", "pip",
+            "install", "--no-cache-dir", "-r", str(requirements), "torch<=2.13.0",
+            "gradio[oauth,mcp]==6.28.0", "uvicorn>=0.14.0", "websockets>=10.4", "spaces==0.53.0",
+            "--dry-run", "--report", str(requirements.parent.parent / "preflight.json"),
+        ]
+        if "--hash=" in requirements.read_text(encoding="utf-8"):
+            return subprocess.CompletedProcess(command, 1, "",
+                                               "ERROR: Hashes are required in --require-hashes mode for torch")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(d.shutil, "which", lambda name: name)
+    monkeypatch.setattr(d.subprocess, "run", run)
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    return d, invocations
+
+
+def test_main_stages_pins_and_lock_and_preflights_before_upload(monkeypatch, offline_pip, capsys):
+    d, invocations = offline_pip
     import huggingface_hub
     seen = {}
 
     class Api:
         def __init__(self, *a, **k): pass
         def upload_folder(self, folder_path, **kw):
+            assert [call[2] for call in invocations] == ["venv", "pip"]
             seen["requirements"] = open(os.path.join(folder_path, "requirements.txt")).read()
+            seen["lock"] = Path(folder_path, "requirements-zero.lock").read_bytes()
             seen["root_files"] = os.listdir(folder_path)
             seen["files"] = {name for _, _, files in os.walk(folder_path) for name in files}
             seen["delete"] = kw["delete_patterns"]
@@ -82,9 +112,26 @@ def test_main_stages_the_lock_as_requirements_txt(tmp_path, monkeypatch):
             return R()
     monkeypatch.setattr(huggingface_hub, "HfApi", Api)
     monkeypatch.delenv("HF_TOKEN", raising=False)
-    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
-    _deploy().main(["--zero", "--space", "rfick/disco-replay", "--sha", "0" * 40])
-    assert seen["requirements"] == open(os.path.join(ROOT, "requirements-zero.lock")).read()
+    d.main(["--zero", "--space", d.ZERO_SPACES[0], "--sha", "0" * 40])
+    assert "zero_preflight: pip resolved requirements.txt and the ZeroGPU builder extras" in capsys.readouterr().out
+    assert seen["requirements"] == d.zero_requirements(ROOT, d.DEFAULT_CONFIG)
+    assert seen["lock"] == Path(ROOT, "requirements-zero.lock").read_bytes()
     assert "requirements.txt" in seen["root_files"]
-    assert {"requirements-zero.lock", "requirements-tools.lock", "requirements-tools.txt"}.isdisjoint(seen["files"])
+    assert {"requirements-tools.lock", "requirements-tools.txt", "preflight.json"}.isdisjoint(seen["files"])
+    assert "requirements-*zero.lock" not in seen["delete"]
     assert "dipy" not in _pins(seen["requirements"])
+
+
+def test_hashed_staging_is_refused_before_upload(monkeypatch, offline_pip):
+    d, invocations = offline_pip
+    import huggingface_hub
+
+    def refuse_hub(*args, **kwargs):
+        pytest.fail("hashed staging reached the Hub client")
+
+    lock = Path(ROOT, "requirements-zero.lock").read_text(encoding="utf-8")
+    monkeypatch.setattr(d, "zero_requirements", lambda root, config: lock)
+    monkeypatch.setattr(huggingface_hub, "HfApi", refuse_hub)
+    with pytest.raises(SystemExit, match=r"(?s)zero_preflight: pip failed.*Hashes are required .* for torch"):
+        d.main(["--zero", "--space", d.ZERO_SPACES[0], "--sha", "0" * 40])
+    assert [call[2] for call in invocations] == ["venv", "pip"]

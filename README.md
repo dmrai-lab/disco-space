@@ -91,10 +91,14 @@ tools/measure_brain.py      the brain's costs per stage (the [budget] of brain.t
 ## Run it
 
 Deploy: the demo, `rfick/disco-replay`, is the only release target (`python tools/deploy.py --zero --space rfick/disco-replay`,
-run by `.github/workflows/deploy.yml` on a tag after the zero smoke and the acceptance test). The deploy stages
-`requirements-zero.lock` as the Space's `requirements.txt`, so the live Space installs the locked versions with their
-hashes (pip checks hashes by itself when a line carries one). The acceptance Job installs the same lock verbatim (hashes
-required) into a plain Python 3.10 image and runs the acceptance query through `space.app.run_pipeline` on the torch
+run by `.github/workflows/deploy.yml` on a tag after the zero smoke and the acceptance test). The deploy stages exact
+pins from `requirements-zero.lock` as `requirements.txt`, and runs the ZeroGPU builder's combined pip resolution in a
+fresh Python 3.10 environment before upload. The lock also ships for the entry's installed version and wheel archive
+SHA-256 checks. The current lock pins `torch==2.14.1`, which conflicts with the builder's `torch<=2.13.0`.
+Startup requires wheel archive provenance. Pip records it in `direct_url.json` for direct wheel installs with a recorded
+SHA-256. The builder's index installs by name with `--no-cache-dir` do not supply that evidence.
+The acceptance Job installs the lock verbatim with hashes required into a plain Python 3.10 image and runs the
+acceptance query through `space.app.run_pipeline` on the torch
 backend, so the gate tests what ships; there is no staging Space and nothing here builds a Docker image.
 The acceptance workflow uses a 45-minute Job timeout. A manual run can set `timeout` to a number of minutes such as `60m`.
 

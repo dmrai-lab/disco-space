@@ -41,7 +41,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from space.zero_lock import ZERO_LOCK, read_lock
+from space.zero_lock import BUILDER_OWNED as BUILDER_OWNED_NAMES, ZERO_LOCK, canonical_name, is_builder_owned, read_lock
 
 # The deploy targets: the demo and the brain Space, both ZeroGPU Spaces (deployed with --zero).
 ZERO_SPACES = ("rfick/disco-replay", "rfick/brain-zero")
@@ -86,17 +86,29 @@ def requirements_for(config):
     return f"requirements-{os.path.splitext(config)[0]}-zero.txt"
 
 
-# Requirements appended by the ZeroGPU Gradio builder. The Gradio version
-# comes from the staged README's SDK configuration.
-ZERO_BUILDER_EXTRAS = ("torch<=2.13.0", "uvicorn>=0.14.0", "websockets>=10.4", "spaces==0.53.0")
+# The Space builder's own pip command, read from a Space build log (the "RUN ... pip install" line of a BUILD_ERROR log):
+#   pip install --no-cache-dir -r /tmp/requirements.txt "torch<=2.13.0" gradio[oauth,mcp]==<sdk_version> "uvicorn>=0.14.0"
+#       "websockets>=10.4" spaces==0.52.1 requests
+# torch comes first and gradio carries the staged README's sdk_version; these are the rest, in the builder's order. The
+# builder's versions are not ours to choose and can change: a build log showing a different command is the signal to
+# update this tuple (and space.zero_lock.BUILDER_OWNED when it names another exactly pinned package).
+ZERO_BUILDER_TORCH = "torch<=2.13.0"
+ZERO_BUILDER_EXTRAS = ("uvicorn>=0.14.0", "websockets>=10.4", "spaces==0.52.1", "requests")
 
 
 def zero_requirements(root, config):
-    """Stage exact lock pins for the builder's shared pip command."""
+    """Stage exact lock pins for the builder's shared pip command, leaving out the packages the builder owns."""
     own = requirements_for(config)
     if os.path.exists(os.path.join(root, own)):
         raise SystemExit(f"{own} replaces pins of the lock: re-lock instead (tools/lock.sh), a pin outside the lock has no hash")
-    return "".join(f"{name}=={version}\n" for name, version, _ in read_lock(Path(root) / ZERO_LOCK))
+    return "".join(f"{name}=={version}\n" for name, version, _ in read_lock(Path(root) / ZERO_LOCK)
+                   if not is_builder_owned(name))
+
+
+def builder_owned_in(requirements):
+    """The builder-owned package names a requirements text pins."""
+    names = (re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", line.strip()) for line in requirements.splitlines())
+    return sorted({canonical_name(m[0]) for m in names if m and is_builder_owned(m[0])})
 
 
 def zero_preflight(staged, scratch):
@@ -108,12 +120,14 @@ def zero_preflight(staged, scratch):
     python = sys.executable if sys.version_info[:2] == (3, 10) else shutil.which("python3.10")
     if python is None:
         raise SystemExit("zero_preflight: python3.10 is required for the ZeroGPU build")
+    owned = builder_owned_in((staged / "requirements.txt").read_text(encoding="utf-8"))
+    if owned:
+        raise SystemExit(f"zero_preflight: requirements.txt names builder-owned packages: {', '.join(owned)}")
     env = scratch / "preflight"
-    torch, *extras = ZERO_BUILDER_EXTRAS
     commands = [
         [python, "-m", "venv", str(env)],
         [str(env / "bin" / "python"), "-m", "pip", "install", "--no-cache-dir",
-         "-r", str(staged / "requirements.txt"), torch, f"gradio[oauth,mcp]=={sdk[1]}", *extras,
+         "-r", str(staged / "requirements.txt"), ZERO_BUILDER_TORCH, f"gradio[oauth,mcp]=={sdk[1]}", *ZERO_BUILDER_EXTRAS,
          "--dry-run", "--report", str(scratch / "preflight.json")],
     ]
     for command in commands:
@@ -142,8 +156,12 @@ def set_config(api, space, config):
 # The build wait: the stages the runtime is still building in, the stages that mean the build failed, and the label
 # reported when the wait runs out. The Hub's build-log endpoint streams only the CURRENT build, so a failed build's
 # log is lost unless it is captured before anything else (a rollback first would overwrite it).
-BUILD_STAGES = frozenset({"BUILDING", "STARTING"})
+# A build has ended only at one of the ENDED_STAGES; every other stage (BUILDING, APP_STARTING, and the RUNNING_BUILDING /
+# RUNNING_APP_STARTING stages in which the OLD app still serves while the new one builds) is still building.
+SUCCESS_STAGE = "RUNNING"
 FAILURE_STAGES = frozenset({"BUILD_ERROR", "RUNTIME_ERROR", "CONFIG_ERROR"})
+IDLE_STAGES = frozenset({"PAUSED", "STOPPED", "SLEEPING", "NO_APP_FILE", "DELETING"})
+ENDED_STAGES = frozenset({SUCCESS_STAGE}) | FAILURE_STAGES | IDLE_STAGES
 TIMEOUT_STAGE = "TIMEOUT"
 POLL_SECONDS = 15
 
@@ -158,12 +176,12 @@ def log_url(space, endpoint):
 
 
 def wait_for_stage(api, space, minutes, poll_seconds=POLL_SECONDS):
-    """Polls the Space's stage until it leaves the build stages or ``minutes`` runs out; returns the final stage
-    (``TIMEOUT`` when the wait ran out while still building)."""
+    """Polls the Space's stage until it reaches an ended stage (RUNNING, a failure, paused or
+    stopped) or ``minutes`` runs out; returns the final stage (``TIMEOUT`` when the wait ran out while still building)."""
     deadline = time.monotonic() + minutes * 60
     while True:
         stage = api.get_space_runtime(space).stage
-        if stage not in BUILD_STAGES:
+        if stage in ENDED_STAGES:
             return stage
         if time.monotonic() + poll_seconds > deadline:
             return TIMEOUT_STAGE
@@ -222,7 +240,7 @@ def main(argv=None):
     ap.add_argument("--sha", default=None)
     ap.add_argument("--zero", action="store_true", help="the ZeroGPU (Gradio SDK) deployment: README-zero.md, locked pins as requirements.txt, app.py")
     ap.add_argument("--config", default=os.environ.get("DISCO_CONFIG", DEFAULT_CONFIG), help="the configuration in space/ the Space serves (DISCO_CONFIG)")
-    ap.add_argument("--wait-minutes", type=float, default=30.0, help="minutes to wait for the Space's build to leave the build stages (default 30)")
+    ap.add_argument("--wait-minutes", type=float, default=30.0, help="minutes to wait for the Space's build to end (default 30)")
     ap.add_argument("--log-dir", default=None, help="where a failed build's logs are saved (default: a new timestamped directory)")
     ap.add_argument("--rollback-to", default=None, metavar="REVISION", help="after the logs are saved, restore the Space to this revision's exact file tree, then wait for RUNNING")
     a = ap.parse_args(argv)
@@ -252,7 +270,7 @@ def main(argv=None):
     print(info.commit_url)
     stage = wait_for_stage(api, a.space, a.wait_minutes)
     print("stage", stage)
-    if stage in FAILURE_STAGES or stage == TIMEOUT_STAGE:
+    if stage != SUCCESS_STAGE:
         # BEFORE anything else (a rollback would overwrite the current build the log endpoint streams): capture the logs.
         import huggingface_hub
         token = huggingface_hub.get_token()

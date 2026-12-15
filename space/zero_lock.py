@@ -11,8 +11,20 @@ PIN = re.compile(r"([a-zA-Z0-9][a-zA-Z0-9_.-]*)==([a-zA-Z0-9][a-zA-Z0-9.!+_-]*)"
 SHA256 = re.compile(r"--hash=sha256:([a-f0-9]{64})")
 
 
+# Packages the Space builder installs itself, with a version of its own choosing, in the same pip command as our staged
+# requirements: gradio at the README's ``sdk_version`` and spaces at whatever the builder ships. Their versions are not
+# ours to pin, so the deploy does not stage them and the startup check does not compare them with the lock; it only
+# requires them to be importable and reports what the builder gave. The lock still holds them (the CI stack installs it
+# verbatim), and a test holds its gradio to the README's ``sdk_version``.
+BUILDER_OWNED = frozenset({"spaces", "gradio"})
+
+
 def canonical_name(name):
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def is_builder_owned(name):
+    return canonical_name(name) in BUILDER_OWNED
 
 
 def read_lock(path):
@@ -86,13 +98,18 @@ def report_wheel_hashes(path):
 
 
 def check_zero_lock(path, *, install_report=None):
-    """Refuse startup when any locked pin lacks matching install evidence."""
+    """Refuse startup when any locked pin lacks matching install evidence. Builder-owned packages must be installed but
+    are not compared with the lock; returns {name: installed version} of those, for the page to state."""
     report_hashes = report_wheel_hashes(install_report) if install_report is not None else None
+    builder_versions = {}
     for name, version, hashes in read_lock(path):
         try:
             dist = metadata.distribution(name)
         except metadata.PackageNotFoundError:
             raise SystemExit(f"zero_lock_mismatch: {name} installed missing, locked {version}") from None
+        if is_builder_owned(name):
+            builder_versions[canonical_name(name)] = dist.version
+            continue
         if dist.version != version:
             raise SystemExit(f"zero_lock_mismatch: {name} installed {dist.version}, locked {version}")
         if report_hashes is None:
@@ -104,3 +121,4 @@ def check_zero_lock(path, *, install_report=None):
             installed = digest if digest is not None else "wheel archive SHA-256 unavailable"
             raise SystemExit(f"zero_lock_mismatch: {name} installed {version} / {installed}, "
                              f"locked {version} / {expected}")
+    return builder_versions

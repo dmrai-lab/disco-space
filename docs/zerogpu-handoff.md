@@ -29,10 +29,13 @@ multithreaded ... deadlock`, because the page's process had imported JAX before 
 
 ## The `spaces` version
 
-- The lock (`requirements-zero.lock`) pins `spaces==0.53.0`. The deploy stages exact pins as the Space's
-  `requirements.txt` and preflights them in the same pip command as the builder's extras, including `spaces==0.53.0`
-  and the Gradio SDK version from the staged README. See the [deployment notes](../README.md#run-it) for the current
-  resolution and startup provenance requirements.
+- The Space builder installs `spaces` and `gradio` itself, in the same pip command as the staged `requirements.txt`, at
+  versions it chooses (`spaces` is not ours to pin; `gradio` is the README's `sdk_version`). The lock still holds them
+  (the CI stack installs it verbatim), but the deploy does not stage them (`space.zero_lock.BUILDER_OWNED`), the
+  preflight refuses staged requirements that name one, and the startup check requires them importable without comparing
+  their versions, printing what the builder gave. The preflight resolves the staged pins together with the builder's own
+  command (`tools/deploy.py::ZERO_BUILDER_EXTRAS`, read from a build log): a build log showing a different command is
+  the signal to update it. See the [deployment notes](../README.md#run-it) for the startup provenance requirements.
 - It cannot be read without calling the Space; the log's evidence is mixed. `client.py:271` is, in 0.53.0, the assert in
   `allow()` (called from the worker's `initialize`, `_worker.py:221`); the name `worker_init` for that frame does not occur
   anywhere in 0.53.0, so a log that says `worker_init` came from a different release. `worker_refused` accepts both names.

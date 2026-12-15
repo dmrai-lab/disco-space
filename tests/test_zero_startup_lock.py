@@ -104,3 +104,23 @@ def test_index_install_report_holds_the_locked_wheel_hashes(installed, tmp_path,
     else:
         with pytest.raises(SystemExit, match=rf"zero_lock_mismatch: {PACKAGE} "):
             zero_lock.check_zero_lock(LOCK, install_report=report)
+
+
+def test_a_different_builder_owned_version_is_accepted_and_reported(installed):
+    installed["spaces"].version = "0.52.1"
+    installed["gradio"].version = "6.99.0"
+    installed["spaces"].origin = installed["gradio"].origin = None   # the builder's install has no locked-wheel provenance
+    assert zero_lock.check_zero_lock(LOCK) == {"spaces": "0.52.1", "gradio": "6.99.0"}
+
+
+def test_a_missing_builder_owned_package_is_still_refused(installed):
+    del installed["spaces"]
+    with pytest.raises(SystemExit, match=r"zero_lock_mismatch: spaces installed missing"):
+        zero_lock.check_zero_lock(LOCK)
+
+
+def test_a_drifted_ordinary_pin_is_still_refused_beside_a_changed_builder_version(installed):
+    installed["spaces"].version = "0.52.1"
+    installed[PACKAGE].version = "99.0"
+    with pytest.raises(SystemExit, match=rf"zero_lock_mismatch: {PACKAGE} installed 99\.0"):
+        zero_lock.check_zero_lock(LOCK)

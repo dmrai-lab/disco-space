@@ -126,3 +126,11 @@ def test_pip_refuses_a_file_whose_hash_is_not_in_the_lock(tmp_path):
     refused = download(bad, tmp_path / "refused")
     assert refused.returncode != 0 and "DO NOT MATCH THE HASHES" in refused.stderr, refused.stderr[-600:]
     assert not list((tmp_path / "refused").glob("*")) if (tmp_path / "refused").exists() else True
+
+
+def test_the_lock_still_holds_every_builder_owned_package_for_the_ci_stack():
+    """The deploy leaves builder-owned packages out of the Space's requirements, but the lock keeps them: the CI stack
+    installs it verbatim, and the startup check needs them installed."""
+    from space.zero_lock import BUILDER_OWNED
+    locked = read_lock(os.path.join(ROOT, ZERO[1]))
+    assert BUILDER_OWNED <= set(locked)

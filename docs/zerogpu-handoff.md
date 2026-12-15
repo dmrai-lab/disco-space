@@ -29,11 +29,10 @@ multithreaded ... deadlock`, because the page's process had imported JAX before 
 
 ## The `spaces` version
 
-- The lock (`requirements-zero.lock`) pins `spaces==0.53.0`, and `tools/deploy.py --zero` uploads the lock, hashes
-  included, as the Space's `requirements.txt` (`requirements-zero.txt` is only the input `tools/lock.sh` resolves). So the
-  Space installs the locked version; pip enters hash-checking mode on its own when a line carries a `--hash`. Limit: what
-  the platform installs before the file (the SDK's `gradio`, the README's `sdk_version`, pinned to the same 6.28.0 in the
-  lock) is outside it, and the installer's behaviour is Hugging Face's.
+- The lock (`requirements-zero.lock`) pins `spaces==0.53.0`. The deploy stages exact pins as the Space's
+  `requirements.txt` and preflights them in the same pip command as the builder's extras, including `spaces==0.53.0`
+  and the Gradio SDK version from the staged README. See the [deployment notes](../README.md#run-it) for the current
+  resolution and startup provenance requirements.
 - It cannot be read without calling the Space; the log's evidence is mixed. `client.py:271` is, in 0.53.0, the assert in
   `allow()` (called from the worker's `initialize`, `_worker.py:221`); the name `worker_init` for that frame does not occur
   anywhere in 0.53.0, so a log that says `worker_init` came from a different release. `worker_refused` accepts both names.

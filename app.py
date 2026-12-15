@@ -18,6 +18,14 @@ import os
 for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ[_var] = "1"
 
+_install_report = os.environ.get("DISCO_ZERO_INSTALL_REPORT")
+if __name__ == "__main__" or "SPACE_ID" in os.environ or _install_report is not None:
+    from pathlib import Path
+    from space.zero_lock import ZERO_LOCK, check_zero_lock
+
+    check_zero_lock(Path(__file__).with_name(ZERO_LOCK),
+                    install_report=Path(_install_report) if _install_report is not None else None)
+
 from space.forking import configure_fork_parent
 
 configure_fork_parent()

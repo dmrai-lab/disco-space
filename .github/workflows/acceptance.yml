@@ -1,5 +1,5 @@
 # The acceptance test as a Hugging Face Job on an L4 (GitHub runners have no GPU), on the stack the release ships: the job
-# installs requirements-zero.lock verbatim, hashes required (the file the deploy stages as the Space's requirements.txt),
+# installs the pins deploy stages as requirements.txt, and the ZeroGPU entry checks the installed wheels against the lock.
 # takes this commit's files from the repository archive and runs tests/test_acceptance.py on the torch backend, the
 # acceptance query through space.app.run_pipeline among it (tools/gate_job.py). No Space is deployed and no image is built.
 # A run is paid, so it runs at release (called by deploy.yml before the demo is deployed) or by hand. Needs the repository

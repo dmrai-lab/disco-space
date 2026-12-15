@@ -4,7 +4,7 @@ source commit.
     HF_TOKEN=... python tools/deploy.py --space <owner/name> [--sha <git sha>] [--zero] [--config brain.toml]
 
 ``--space`` is required: there is no default target (a default would one day push the demo's files to the wrong Space). The demo, ``rfick/disco-replay``, is a ZeroGPU Space (``--zero``, the Gradio SDK; Hugging Face
-installs the staged ``requirements.txt``, which is the hash-locked ``requirements-zero.lock``: :func:`zero_requirements`).
+installs the exact pins staged from ``requirements-zero.lock``: :func:`zero_requirements`).
 Every Space is a ZeroGPU Space: there is no other deployment (the acceptance test runs on the release's own stack,
 acceptance.yml, and deploys nothing). A deploy without ``--zero`` is refused.
 
@@ -21,7 +21,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from space.zero_lock import ZERO_LOCK, read_lock
 
 # The deploy targets: the demo and the brain Space, both ZeroGPU Spaces (deployed with --zero).
 ZERO_SPACES = ("rfick/disco-replay", "rfick/brain-zero")
@@ -66,22 +72,44 @@ def requirements_for(config):
     return f"requirements-{os.path.splitext(config)[0]}-zero.txt"
 
 
-ZERO_LOCK = "requirements-zero.lock"
+# Requirements appended by the ZeroGPU Gradio builder. The Gradio version
+# comes from the staged README's SDK configuration.
+ZERO_BUILDER_EXTRAS = ("torch<=2.13.0", "uvicorn>=0.14.0", "websockets>=10.4", "spaces==0.53.0")
 
 
 def zero_requirements(root, config):
-    """The ZeroGPU Space's ``requirements.txt``: ``requirements-zero.lock`` as it stands, every distribution at its locked
-    version with its sha256 (tools/lock.sh). Hugging Face runs ``pip install -r requirements.txt`` on it, and pip enters
-    hash-checking mode by itself when a requirement carries a ``--hash``, so the live Space installs the stack the smoke
-    ran on, and refuses a file whose hash differs. The limit: the lock is a complete resolution for Python 3.10 on linux
-    x86_64 (the ZeroGPU image), so the Space needs no resolution of its own; what the platform installs before this file
-    (the SDK's ``gradio`` at the README's ``sdk_version``, which the lock pins to the same version) is outside it.
-    A configuration with pins of its own (``requirements-<stem>-zero.txt``) is refused: a replaced pin has no hashes."""
+    """Stage exact lock pins for the builder's shared pip command."""
     own = requirements_for(config)
     if os.path.exists(os.path.join(root, own)):
         raise SystemExit(f"{own} replaces pins of the lock: re-lock instead (tools/lock.sh), a pin outside the lock has no hash")
-    with open(os.path.join(root, ZERO_LOCK)) as f:
-        return f.read()
+    return "".join(f"{name}=={version}\n" for name, version, _ in read_lock(Path(root) / ZERO_LOCK))
+
+
+def zero_preflight(staged, scratch):
+    """Resolve the staged pins and the builder's extras together in a fresh venv."""
+    readme = (staged / "README.md").read_text(encoding="utf-8").split("---", 2)
+    sdk = re.search(r"^sdk_version:[ \t]*([0-9][a-zA-Z0-9.+-]*)[ \t]*$", readme[1], re.M) if len(readme) == 3 else None
+    if not sdk:
+        raise SystemExit("zero_preflight: README.md is missing sdk_version")
+    python = sys.executable if sys.version_info[:2] == (3, 10) else shutil.which("python3.10")
+    if python is None:
+        raise SystemExit("zero_preflight: python3.10 is required for the ZeroGPU build")
+    env = scratch / "preflight"
+    torch, *extras = ZERO_BUILDER_EXTRAS
+    commands = [
+        [python, "-m", "venv", str(env)],
+        [str(env / "bin" / "python"), "-m", "pip", "install", "--no-cache-dir",
+         "-r", str(staged / "requirements.txt"), torch, f"gradio[oauth,mcp]=={sdk[1]}", *extras,
+         "--dry-run", "--report", str(scratch / "preflight.json")],
+    ]
+    for command in commands:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True)
+        except OSError as exc:
+            raise SystemExit(f"zero_preflight: {command[2]}: {exc}") from exc
+        if result.returncode:
+            raise SystemExit(f"zero_preflight: {command[2]} failed\n{result.stdout}{result.stderr}")
+    print("zero_preflight: pip resolved requirements.txt and the ZeroGPU builder extras")
 
 
 def set_config(api, space, config):
@@ -101,29 +129,30 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--space", required=True, help="the Space to deploy to, owner/name: no default")
     ap.add_argument("--sha", default=None)
-    ap.add_argument("--zero", action="store_true", help="the ZeroGPU (Gradio SDK) deployment, the only one: README-zero.md, requirements-zero.lock as requirements.txt, app.py")
+    ap.add_argument("--zero", action="store_true", help="the ZeroGPU (Gradio SDK) deployment: README-zero.md, locked pins as requirements.txt, app.py")
     ap.add_argument("--config", default=os.environ.get("DISCO_CONFIG", DEFAULT_CONFIG), help="the configuration in space/ the Space serves (DISCO_CONFIG)")
     a = ap.parse_args(argv)
     check_target(a.space, a.zero)
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root = ROOT
     if not os.path.exists(os.path.join(root, "space", a.config)):
         raise SystemExit(f"no configuration space/{a.config}")
     sha = a.sha or subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-    from huggingface_hub import HfApi
-    api = HfApi(token=os.environ.get("HF_TOKEN") or None)
-    staged = tempfile.mkdtemp(prefix="disco-zero-")
-    for name in ("space", "data", "tests", "tools"):
-        shutil.copytree(os.path.join(root, name), os.path.join(staged, name), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    for name in ("app.py", "pyproject.toml"):
-        shutil.copy(os.path.join(root, name), staged)
-    shutil.copy(os.path.join(root, readme_for(a.config)), os.path.join(staged, "README.md"))
-    with open(os.path.join(staged, "requirements.txt"), "w") as f:
-        f.write(zero_requirements(root, a.config))
-    folder = staged
-    info = api.upload_folder(folder_path=folder, repo_id=a.space, repo_type="space", ignore_patterns=IGNORE,
-                             delete_patterns=["README-*zero.md", "requirements-*zero.txt", "requirements-*zero.lock"],
-                             commit_message=f"disco-space {sha[:12]}" + (f", {a.config}" if a.config != DEFAULT_CONFIG else ""))
-    shutil.rmtree(staged)
+    with tempfile.TemporaryDirectory(prefix="disco-zero-") as directory:
+        scratch = Path(directory)
+        staged = scratch / "upload"
+        staged.mkdir()
+        for name in ("space", "data", "tests", "tools"):
+            shutil.copytree(root / name, staged / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        for name in ("app.py", "pyproject.toml", ZERO_LOCK):
+            shutil.copy(root / name, staged)
+        shutil.copy(root / readme_for(a.config), staged / "README.md")
+        (staged / "requirements.txt").write_text(zero_requirements(root, a.config), encoding="utf-8")
+        zero_preflight(staged, scratch)
+        from huggingface_hub import HfApi
+        api = HfApi(token=os.environ.get("HF_TOKEN") or None)
+        info = api.upload_folder(folder_path=str(staged), repo_id=a.space, repo_type="space", ignore_patterns=IGNORE,
+                                 delete_patterns=["README-*zero.md", "requirements-*zero.txt"],
+                                 commit_message=f"disco-space {sha[:12]}" + (f", {a.config}" if a.config != DEFAULT_CONFIG else ""))
     set_config(api, a.space, a.config)
     retire_bucket(api, a.space)
     print(info.commit_url)

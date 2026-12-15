@@ -1,10 +1,10 @@
 # The ZeroGPU (Gradio SDK) deployment: PyTorch on the shared pool; jax stays as a CPU library dependency of the dmipy
 # packages (the brain page's pose expansion runs on it) and never touches the GPU. The dmipy packages are the released
 # 3.0 line from PyPI; dmipy-replay's extras: `pose` (the pose expansion and the CPU thread cap), `jax`, `torch`.
-torch>=2.4
+torch==2.13.0
 tomli; python_version < "3.11"          # the ZeroGPU image is Python 3.10 (its README python_version is ignored)
 spaces>=0.30
-gradio==6.28.0
+gradio[oauth,mcp]==6.28.0
 jax>=0.6.2
 jaxopt==0.8.5
 numpy>=2.0,<3

@@ -102,6 +102,16 @@ It supplies pip's install report to the ZeroGPU entry, which checks the installe
 hashes against the lock before the acceptance query runs through `space.app.run_pipeline` on the torch backend.
 The acceptance workflow uses a 45-minute Job timeout. A manual run can set `timeout` to a number of minutes such as `60m`.
 
+**Failed builds.** After the upload the deploy waits for the Space's build (`--wait-minutes`, default 30, polling
+`get_space_runtime(...).stage`) and reports the final stage. On a failure stage (`BUILD_ERROR`, `RUNTIME_ERROR`,
+`CONFIG_ERROR`, or the wait timing out) it saves the build log and the run log (the SSE endpoints
+`/api/spaces/<space>/logs/build` and `/logs/run`) under `--log-dir` (default: a new timestamped directory) BEFORE
+anything else -- the build-log endpoint streams only the current build -- prints their paths, and exits non-zero with
+`deploy_build_failed: <stage>; logs: <paths>`. Only then does an optional `--rollback-to <revision>` restore the
+Space to that revision's exact file tree (`snapshot_download` + `upload_folder` with `delete_patterns` covering every
+path) and wait for RUNNING. The logs are fetched with the same token `HfApi` uses; the token is never printed or part
+of a file name.
+
 **Storage.** Both Spaces download the layout from the dataset at the config's pinned revision when their container
 starts, with the Hub library's `snapshot_download` (a large file in parallel pieces; dmipy-replay's own client fetches one
 connection a file, which took 13 minutes for the 54.7 GB layout on the ZeroGPU Space), restricted to the files

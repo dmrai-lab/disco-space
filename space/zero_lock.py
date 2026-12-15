@@ -1,6 +1,7 @@
 """Read the ZeroGPU lock and check installed distributions before loading the page."""
 
 import json
+import sys
 import re
 from importlib import metadata
 from urllib.parse import urlsplit
@@ -102,6 +103,7 @@ def check_zero_lock(path, *, install_report=None):
     are not compared with the lock; returns {name: installed version} of those, for the page to state."""
     report_hashes = report_wheel_hashes(install_report) if install_report is not None else None
     builder_versions = {}
+    version_only = []     # pins whose install recorded no wheel hash: an index install by name (the Space builder's) writes none
     for name, version, hashes in read_lock(path):
         try:
             dist = metadata.distribution(name)
@@ -116,9 +118,16 @@ def check_zero_lock(path, *, install_report=None):
             digest = installed_wheel_sha256(dist)
         else:
             digest = report_hashes.get((canonical_name(name), version))
+        if digest is None and report_hashes is None:
+            version_only.append(name)     # the version matched; no hash exists to compare (a wrong hash is still refused)
+            continue
         if digest not in hashes:
             expected = ", ".join(hashes)
             installed = digest if digest is not None else "wheel archive SHA-256 unavailable"
             raise SystemExit(f"zero_lock_mismatch: {name} installed {version} / {installed}, "
                              f"locked {version} / {expected}")
+    if version_only:
+        print(f"zero_lock: {len(version_only)} pins checked by version only: the builder's index install records no "
+              "wheel archive SHA-256 (a recorded hash is still compared, and an install report's missing hash refused)",
+              file=sys.stderr, flush=True)
     return builder_versions

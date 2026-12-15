@@ -68,9 +68,26 @@ def test_startup_refuses_changed_archive_hash_by_package(installed):
         zero_lock.check_zero_lock(LOCK)
 
 
-def test_startup_refuses_missing_archive_provenance_by_package(installed):
+def test_an_index_install_without_provenance_is_checked_by_version_and_reported(installed, capsys):
+    """The Space builder installs by name from the index, which records no wheel hash: the version is checked and the
+    count of version-only pins is stated (on 15 Dec every pin refused here, so the Space could never start)."""
     installed[PACKAGE].read_text = lambda filename: None
-    with pytest.raises(SystemExit, match=rf"zero_lock_mismatch: {PACKAGE} .*wheel archive SHA-256 unavailable"):
+    zero_lock.check_zero_lock(LOCK)
+    assert "zero_lock: 1 pins checked by version only" in capsys.readouterr().err
+
+
+def test_a_missing_hash_in_an_install_report_is_still_refused(installed, tmp_path):
+    """With pip's install report (the staged-pins install in CI) a pin's missing wheel hash is still refused."""
+    report = tmp_path / "zero-install.json"
+    report.write_text('{"version": "1", "install": []}', encoding="utf-8")
+    with pytest.raises(SystemExit, match=r"zero_lock_mismatch: .*wheel archive SHA-256 unavailable"):
+        zero_lock.check_zero_lock(LOCK, install_report=report)
+
+
+def test_a_version_only_pin_with_a_drifted_version_is_still_refused(installed):
+    installed[PACKAGE].read_text = lambda filename: None
+    installed[PACKAGE].version = "0.0.0.dev0"
+    with pytest.raises(SystemExit, match=rf"zero_lock_mismatch: {PACKAGE} installed 0.0.0.dev0"):
         zero_lock.check_zero_lock(LOCK)
 
 

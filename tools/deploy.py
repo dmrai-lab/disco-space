@@ -15,6 +15,18 @@ deployment takes ``README-zero.md`` for the default and ``README-<stem>-zero.md`
 
 The Spaces read their data from the Hub at the config's revision when their container starts (disco-space#4: the
 bucket is retired), so the deploy also removes a ``DISCO_MOMENTS`` variable and any mounted volume it finds.
+
+After the upload the deploy WAITS for the Space's build: it polls ``HfApi.get_space_runtime(space).stage`` until the
+stage leaves the build stages or ``--wait-minutes`` (default 30) runs out, and reports the final stage. On a failure
+stage (``BUILD_ERROR``, ``RUNTIME_ERROR``, ``CONFIG_ERROR``, or the wait timing out) it captures the logs BEFORE
+anything else -- the build log (``/api/spaces/<space>/logs/build``) and the run log (``/logs/run``), both SSE streams
+of ``data: {...}`` lines, read to the end or a byte cap and saved under ``--log-dir`` (default: a new timestamped
+directory) -- and then exits non-zero naming the stage and the log paths
+(``deploy_build_failed: <stage>; logs: <paths>``). Only after the logs are saved does an optional ``--rollback-to
+<revision>`` restore the Space to that revision's exact file tree (``snapshot_download`` of the revision,
+``upload_folder`` with ``delete_patterns`` covering every path), then wait for RUNNING and report. The logs are
+fetched with the same token ``HfApi`` uses (``huggingface_hub.get_token()``); the token is never printed and never
+part of a file name.
 """
 import argparse
 import os
@@ -23,6 +35,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,12 +139,92 @@ def set_config(api, space, config):
         print(f"DISCO_CONFIG = {config}")
 
 
+# The build wait: the stages the runtime is still building in, the stages that mean the build failed, and the label
+# reported when the wait runs out. The Hub's build-log endpoint streams only the CURRENT build, so a failed build's
+# log is lost unless it is captured before anything else (a rollback first would overwrite it).
+BUILD_STAGES = frozenset({"BUILDING", "STARTING"})
+FAILURE_STAGES = frozenset({"BUILD_ERROR", "RUNTIME_ERROR", "CONFIG_ERROR"})
+TIMEOUT_STAGE = "TIMEOUT"
+POLL_SECONDS = 15
+
+# The log capture caps: an SSE stream is read to the end, or to this many bytes, whichever comes first.
+LOG_BYTE_CAP = 10 * 1024 * 1024
+LOG_READ_TIMEOUT = 30
+
+
+def log_url(space, endpoint):
+    """A Space log endpoint: ``build`` or ``run``, an SSE stream of ``data: {...}`` lines."""
+    return f"https://huggingface.co/api/spaces/{space}/logs/{endpoint}"
+
+
+def wait_for_stage(api, space, minutes, poll_seconds=POLL_SECONDS):
+    """Polls the Space's stage until it leaves the build stages or ``minutes`` runs out; returns the final stage
+    (``TIMEOUT`` when the wait ran out while still building)."""
+    deadline = time.monotonic() + minutes * 60
+    while True:
+        stage = api.get_space_runtime(space).stage
+        if stage not in BUILD_STAGES:
+            return stage
+        if time.monotonic() + poll_seconds > deadline:
+            return TIMEOUT_STAGE
+        time.sleep(poll_seconds)
+
+
+def open_log_stream(url, token):
+    """Opens a log endpoint with the Hub token in the Authorization header (never logged, never a file name)."""
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    return urllib.request.urlopen(request, timeout=LOG_READ_TIMEOUT)
+
+
+def read_log(stream, byte_cap=LOG_BYTE_CAP):
+    """Reads an SSE log stream to the end or the byte cap, whichever comes first."""
+    chunks, total = [], 0
+    while total < byte_cap:
+        chunk = stream.read(min(65536, byte_cap - total))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
+def save_logs(space, log_dir, token, byte_cap=LOG_BYTE_CAP):
+    """Saves the build log and the run log of ``space`` under ``log_dir``; returns their paths."""
+    log_dir = Path(log_dir)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for name, endpoint in (("build.log", "build"), ("run.log", "run")):
+        with open_log_stream(log_url(space, endpoint), token) as stream:
+            data = read_log(stream, byte_cap)
+        dest = log_dir / name
+        dest.write_bytes(data)
+        paths.append(str(dest))
+        print("saved", dest)
+    return paths
+
+
+def rollback_to(api, space, revision, minutes):
+    """Restores ``space`` to ``revision``'s exact file tree: the revision is downloaded and uploaded back with
+    ``delete_patterns`` covering every path, so the result equals the revision byte for byte. Then waits for
+    RUNNING and reports the stage."""
+    from huggingface_hub import snapshot_download
+    local = snapshot_download(repo_id=space, repo_type="space", revision=revision)
+    api.upload_folder(folder_path=local, repo_id=space, repo_type="space", delete_patterns=["*"],
+                      commit_message=f"disco-space rollback to {revision[:12]}")
+    stage = wait_for_stage(api, space, minutes)
+    print("stage after rollback", stage)
+    return stage
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--space", required=True, help="the Space to deploy to, owner/name: no default")
     ap.add_argument("--sha", default=None)
     ap.add_argument("--zero", action="store_true", help="the ZeroGPU (Gradio SDK) deployment: README-zero.md, locked pins as requirements.txt, app.py")
     ap.add_argument("--config", default=os.environ.get("DISCO_CONFIG", DEFAULT_CONFIG), help="the configuration in space/ the Space serves (DISCO_CONFIG)")
+    ap.add_argument("--wait-minutes", type=float, default=30.0, help="minutes to wait for the Space's build to leave the build stages (default 30)")
+    ap.add_argument("--log-dir", default=None, help="where a failed build's logs are saved (default: a new timestamped directory)")
+    ap.add_argument("--rollback-to", default=None, metavar="REVISION", help="after the logs are saved, restore the Space to this revision's exact file tree, then wait for RUNNING")
     a = ap.parse_args(argv)
     check_target(a.space, a.zero)
     root = ROOT
@@ -156,7 +250,17 @@ def main(argv=None):
     set_config(api, a.space, a.config)
     retire_bucket(api, a.space)
     print(info.commit_url)
-    print("stage", api.get_space_runtime(a.space).stage)
+    stage = wait_for_stage(api, a.space, a.wait_minutes)
+    print("stage", stage)
+    if stage in FAILURE_STAGES or stage == TIMEOUT_STAGE:
+        # BEFORE anything else (a rollback would overwrite the current build the log endpoint streams): capture the logs.
+        import huggingface_hub
+        token = huggingface_hub.get_token()
+        log_dir = Path(a.log_dir) if a.log_dir else Path(f"deploy-logs-{time.strftime('%Y%m%d-%H%M%S')}")
+        paths = save_logs(a.space, log_dir, token)
+        if a.rollback_to:
+            rollback_to(api, a.space, a.rollback_to, a.wait_minutes)
+        raise SystemExit(f"deploy_build_failed: {stage}; logs: {', '.join(paths)}")
 
 
 if __name__ == "__main__":

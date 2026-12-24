@@ -1063,7 +1063,7 @@ class Brain(P.Source):
         tier alone (both at the first class's shells, within the windows ``meas`` reaches). Loads the windows of the
         chosen packs the classes reach (:meth:`windows_needed`, :meth:`pack`); computed every call and kept in this
         process's cache under :meth:`response_key` (:meth:`cached` reads it)."""
-        from dmipy_replay.phantom import FreeWater
+        from dmipy_replay.phantom import FreeWater, Pose
         from dmipy_replay.replay import so3
         t0 = time.perf_counter(); stages = {}
         wm_pack = self.pack("wm", physics.wm_pack, self.windows_needed("wm", physics.wm_pack, meas))
@@ -1073,7 +1073,8 @@ class Brain(P.Source):
         for name in np.unique(meas.shape):                                  # the walks and the WM pack's tiers, loaded
             self.validate(P.Protocol((P.Shell(str(name), 1.0, 1),), name="check"), physics)
         t_wm, t_gm, t_csf = physics.tissues(wm_pack, gm_pack)
-        pose = specimen_pose(self.asset.R, physics.b0_direction)
+        rotation = specimen_pose(self.asset.R, physics.b0_direction)
+        pose = Pose(rotation)
         A = axis_map()
         n = len(meas.bvals)
         classes = [np.flatnonzero(meas.shape == name) for name in np.unique(meas.shape)]
@@ -1083,12 +1084,12 @@ class Brain(P.Source):
         from dmipy_replay.acquisition.waveforms import rotate_waveform
         for rows in classes:
             if physics.scanner is None:
-                cls, played = np.zeros(len(self.vox), int), [self.sequence(meas, rows, pose, physics.slew_rate)]
+                cls, played = np.zeros(len(self.vox), int), [self.sequence(meas, rows, rotation, physics.slew_rate)]
             else:
                 cls, img = self.encoding(meas, physics, rows)
-                played = [rotate_waveform(q, pose) for q in img]
+                played = [rotate_waveform(q, rotation) for q in img]
             plan.append((rows, cls, len(seqs))); seqs += played
-        prof = self._profile_sequence(meas, classes[0], pose, physics.slew_rate)   # the explorer's curves ride in the same pass
+        prof = self._profile_sequence(meas, classes[0], rotation, physics.slew_rate)   # the explorer's curves ride in the same pass
         batch = seqs + ([prof[0]] if prof is not None else [])
         t = time.perf_counter()
         r_wm = wm_pack.pose_responses(batch, tissue=t_wm, scanner=physics.scanner_field, pose=pose, keep=(LMAX, 0), backend=POSE_BACKEND)
@@ -1115,7 +1116,7 @@ class Brain(P.Source):
             profile = dict(b=shells, angles=PROFILE_ANGLES, wm=(wm[1:] / wm[0]).reshape(len(shells), k_),
                            gm=(gm[1:] / gm[0]).reshape(len(shells), k_)[:, 0], csf=(csf[1:] / csf[0]).reshape(len(shells), k_)[:, 0])
         t = time.perf_counter()
-        b0 = self._tier_weights(meas, physics, wm_pack, gm_pack, pose, classes[0])
+        b0 = self._tier_weights(meas, physics, wm_pack, gm_pack, rotation, classes[0])
         stages["weights"] = time.perf_counter() - t
         floors = {"wm": _floor(wm_pack), "gm": _floor(gm_pack)}
         k = Kernels(C_wm, e_gm, e_csf, voxel_class, tuple(classes), dict(physics.m0), floors, time.perf_counter() - t0, profile, b0, stages)

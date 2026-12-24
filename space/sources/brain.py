@@ -56,12 +56,6 @@ FIELD_LAW_REFUSAL = ("Its own gradient (the permanent magnet's field law, 1.4 mT
                      "two weeks of one device. The DiSCo Space plays the Swoop exactly.")
 
 
-#: what the page says when the brain cannot be composed from the inputs its configuration names
-UNAVAILABLE = ("**The brain page is not available: its packs are being re-walked for dmipy 3.0.** It composes a brain from one "
-               "white-matter pack and one grey-matter pack and refuses to run until every input its configuration names is one "
-               "this release serves. What is absent or refused now:")
-
-
 # ---- the asset ---------------------------------------------------------------------------------------------------------
 
 def asset_location(cfg):
@@ -144,33 +138,30 @@ def asset_refusal(where):
     return None
 
 
-def pack_refusal(uri):
-    """Why this page cannot serve the pack at ``uri``, or None: the pack is absent from the Hub or from the disk, the reader
-    refuses its format (the reader's own message names what it does not read), or its window record is not the segment
-    table this page reads (:func:`declared_segments`). A Hub pack is read for its header and its dataset's record only;
-    an error that says nothing about the pack (the Hub unreachable) is raised, not named."""
-    from dmipy_replay import ReplayPack
+def _open_pack(uri, name, *, windows=None):
+    """Use the reader's pack loader with the same defaults as a replay."""
+    from dmipy_replay.phantom import PackSubstrate
+
+    return PackSubstrate(uri, m0=1.0, name=name, windows=windows).pack
+
+
+@functools.lru_cache(maxsize=16)
+def check_pack(uri):
+    """Open the entire menu pack once per process and return its window table or a visible refusal."""
     from dmipy_replay.replay.hub import is_hub_uri
-    if is_hub_uri(uri):
-        try:
-            ReplayPack.open(uri)
-        except ValueError as e:
-            return f"the reader refuses it: {e}"
-        except Exception as e:
-            if _is_404(e):
-                return "it is not in its dataset on the Hub"
-            raise
-    elif not os.path.exists(uri):
-        return "there is no such file"
+
     try:
-        declared_segments(uri)
-    except ValueError as e:
-        return f"this page cannot read its window record: {e}"
+        pack = _open_pack(uri, uri)
+    except FileNotFoundError:
+        return None, "there is no such file"
     except Exception as e:
-        if _is_404(e):
-            return "its dataset has no manifest.json to read the window record from"
-        raise
-    return None
+        if is_hub_uri(uri) and _is_404(e):
+            return None, "it is not in its dataset on the Hub"
+        return None, f"the reader could not open it ({type(e).__name__}): {e}"
+    try:
+        return _segment_table(pack.meta, uri), None
+    except (KeyError, TypeError, ValueError, OverflowError) as e:
+        return None, f"this page cannot read its window record: {e}"
 
 
 def image_rotation(man):
@@ -567,25 +558,40 @@ class Brain(P.Source):
         return out
 
     @classmethod
+    def checked_config(cls, cfg):
+        """Keep readable packs in menu order and record the reason for each removal."""
+        if "pack_notices" in cfg:
+            return cfg
+        packs, tables, notices = {}, {}, []
+        for tissue in ("wm", "gm"):
+            packs[tissue] = []
+            for entry in cfg["packs"][tissue]:
+                uri = entry["uri"]
+                table, why = check_pack(uri)
+                if why is None:
+                    packs[tissue].append(entry)
+                    tables[uri] = table
+                else:
+                    notices.append(f"- The {tissue.upper()} pack **{entry['label']}** (`{uri}`) was left off the menu. {why}")
+        return {**cfg, "packs": packs, "pack_tables": tables, "pack_notices": notices}
+
+    @classmethod
     def unavailable(cls, cfg):
-        """``(title, text)`` when the brain cannot be composed from the inputs the configuration names -- the asset's
-        manifest, or a pack of either menu, is absent, refused by the reader or not readable by this page
-        (:func:`asset_refusal`, :func:`pack_refusal`) -- the text naming each input and why; None when every input reads.
-        The Space serves this text as its page instead of failing to start."""
-        found = []
+        """Explain which inputs are missing when a brain replay cannot run."""
+        cfg = cls.checked_config(cfg)
         where = asset_location(cfg)
         why = asset_refusal(where)
+        missing = []
         if why:
-            found.append(f"- the asset `{where}`: {why}")
-        for tissue in ("wm", "gm"):
-            for p in cfg["packs"][tissue]:
-                why = pack_refusal(p["uri"])
-                if why:
-                    found.append(f"- the {tissue.upper()} pack \"{p['label']}\" `{p['uri']}`: {why}")
-        if not found:
+            missing.append(f"The brain asset `{where}` is unavailable because {why}.")
+        if not cfg["packs"]["wm"]:
+            missing.append("The white-matter choice is missing because no configured white-matter pack could be opened.")
+        if not cfg["packs"]["gm"]:
+            missing.append("The grey-matter choice is missing because no configured cell-body sphere could be opened.")
+        if not missing:
             return None
         title = cfg["describe"]["title"]
-        return title, "\n\n".join([f"# {title}", UNAVAILABLE, "\n".join(found)])
+        return title, "\n\n".join([f"# {title}", *missing, "\n".join(cfg["pack_notices"])]).rstrip()
 
     @classmethod
     def pack_menu(cls, cfg, tissue):
@@ -598,7 +604,9 @@ class Brain(P.Source):
         menu = self.pack_menu(self.cfg, tissue)
         if label not in menu:
             raise ValueError(f"no {tissue.upper()} pack {label!r}; the menu is {list(menu)}")
-        return declared_segments(menu[label])
+        uri = menu[label]
+        tables = self.cfg.get("pack_tables", {})
+        return tables[uri] if uri in tables else declared_segments(uri)
 
     def windows_reached(self, segments, meas):
         """``{class: k}``: per timing class of ``meas``, the number of the pack's windows its acquisition reaches.
@@ -646,15 +654,14 @@ class Brain(P.Source):
         records them as ``windows_present``); a local path or a one-window pack loads whole. A later request for
         more windows than it holds reloads with the larger range (the library fetches only the new ranges) and
         replaces the cached pack."""
-        from dmipy_replay.phantom import PackSubstrate
         from dmipy_replay.replay.hub import is_hub_uri
         key = (tissue, label)
         seg = self.segments(tissue, label)
         if key in self.packs and self.windows_held(self.packs[key], seg) >= int(k):
             return self.packs[key]
         uri = self.pack_menu(self.cfg, tissue)[label]
-        windows = {"windows": range(int(k))} if is_hub_uri(uri) and int(seg["n"]) > 1 else {}
-        self.packs[key] = PackSubstrate(uri, m0=1.0, name=f"{tissue}:{label}", **windows).pack
+        windows = range(int(k)) if is_hub_uri(uri) and int(seg["n"]) > 1 else None
+        self.packs[key] = _open_pack(uri, f"{tissue}:{label}", windows=windows)
         return self.packs[key]
 
     @staticmethod
@@ -696,7 +703,7 @@ class Brain(P.Source):
                          "walks. The canonical walks last 100 ms. The 1 s white-matter walk and the 250 ms grey-matter walk "
                          "are unavailable. Requests beyond the selected walk, including the 160 ms long-TE and 184 ms "
                          "long stimulated echo, are refused by timing class. You can choose the b-values, the directions and their number, the "
-                         "tissue, the proton densities, the packs, the SNR and the tracker are free. The first preset is the scan's own "
+                         "tissue, the proton densities, the packs, the SNR and the tracker. The first preset is the scan's own "
                          "protocol, its directions turned into the image frame. Timing classes: "
                          + "; ".join(f"`{n}` = {t['label']}" for n, t in cls.shape_table(cfg).items()) + "."),
             tissue=("The replay composes three tissues per voxel: the WM pack contracted with the voxel's FOD, the GM pack as an "

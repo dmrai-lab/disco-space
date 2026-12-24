@@ -3,8 +3,10 @@ kernel-route replay against dmipy-replay's own ``Phantom.compose(...).replay`` (
 tractogram, the reservation model, the panel and its knobs, the refusals, and the page's chain on a small crop of the
 fixture. Skipped where the fixture or the packs are not on this machine; ``DISCO_BRAIN_FIXTURE`` and
 ``DISCO_BRAIN_PACKS`` point at them."""
+import hashlib
 import json
 import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -835,40 +837,60 @@ def _not_found():
     return urllib.error.HTTPError("https://huggingface.co/datasets/o/n/resolve/main/p.rpk", 404, "Not Found", {}, None)
 
 
-def test_a_pack_is_refused_by_name_when_it_is_absent_refused_or_unreadable(monkeypatch, tmp_path):
-    """The three ways a pack of the menu cannot be served, each named: absent from its dataset (HTTP 404), refused by
-    the reader (its message, which names what it does not read), and a window record this page does not read; a pack
-    that opens and has its table is served; an error that says nothing about the pack (HTTP 500) is raised, not named."""
-    from dmipy_replay import ReplayPack
-    gone, old, bare, ok, down = (f"hf://o/n/{n}.rpk" for n in ("gone", "old", "bare", "ok", "down"))
+PACK_FIXTURES = Path(__file__).parent / "data" / "brain-menu"
 
-    def opened(uri, workers=8):
+
+def checked_fixture(name):
+    hashes = {filename: digest for digest, filename in
+              (line.split() for line in (PACK_FIXTURES / "packs.sha256").read_text().splitlines())}
+    path = PACK_FIXTURES / name
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == hashes[name]
+    return str(path)
+
+
+def test_a_pack_is_refused_by_name_when_it_is_absent_or_unavailable(monkeypatch, tmp_path):
+    import urllib.error
+    from dmipy_replay.replay import hub
+
+    gone, down = (f"hf://o/n/{n}.rpk" for n in ("gone", "down"))
+
+    def fetch(uri):
         if uri == gone:
             raise _not_found()
-        if uri == old:
-            raise ValueError(f"{uri}: This pack carries `walk_params.n_t`, which this revision does not read; re-walk the pack")
-        if uri == down:
-            import urllib.error
-            raise urllib.error.HTTPError(uri, 500, "Server Error", {}, None)
-        return object()
+        raise urllib.error.HTTPError(uri, 500, "Server Error", {}, None)
 
-    def table(uri):
-        if uri == bare:
-            raise ValueError(f"{uri}: no declared segment table (walk_params.segments, RPK.md 4.3) in its record")
-        return dict(n=1, n_t=1001, T=0.1)
+    monkeypatch.setattr(hub, "fetch", fetch)
+    assert B.check_pack(gone) == (None, "it is not in its dataset on the Hub")
+    assert "HTTP Error 500" in B.check_pack(down)[1]
+    assert B.check_pack(str(tmp_path / "missing.rpk")) == (None, "there is no such file")
 
-    monkeypatch.setattr(ReplayPack, "open", staticmethod(opened))
-    monkeypatch.setattr(B, "declared_segments", table)
-    assert B.pack_refusal(gone) == "it is not in its dataset on the Hub"
-    assert "the reader refuses it" in B.pack_refusal(old) and "walk_params.n_t" in B.pack_refusal(old)
-    assert "cannot read its window record" in B.pack_refusal(bare) and "walk_params.segments" in B.pack_refusal(bare)
-    assert B.pack_refusal(ok) is None
-    with pytest.raises(Exception, match="500"):
-        B.pack_refusal(down)
-    local = tmp_path / "p.rpk"
-    assert B.pack_refusal(str(local)) == "there is no such file"
-    local.write_bytes(b"x")
-    assert B.pack_refusal(str(local)) is None
+
+def test_the_menu_opens_local_packs_and_leaves_a_visible_refusal(tmp_path):
+    import gradio as gr
+    from space import app as A
+
+    (tmp_path / "manifest.json").write_text('{"protocol": {}}')
+    good = {"label": "readable cylinder", "uri": checked_fixture("cylinder.rpk")}
+    bad = {"label": "legacy choice", "uri": checked_fixture("legacy.rpk")}
+    cfg = {**BRAIN_TOML, "asset": {"local": str(tmp_path)}, "packs": {"wm": [bad, good], "gm": [good]}}
+    page = A.build(cfg=cfg)
+    menus = {b.label: b for b in page.blocks.values() if isinstance(b, gr.Dropdown)}
+    assert menus["WM pack"].choices == [(good["label"], good["label"])]
+    assert menus["WM pack"].value == good["label"]
+    assert all("legacy choice" not in label for label, _ in menus["B: the same run with one knob changed"].choices)
+    assert any("legacy choice" in b.value and "walk_params.n_t" in b.value
+               for b in page.blocks.values() if isinstance(b, gr.Markdown))
+    assert any(fn.api_name == "run_pipeline" for fn in page.fns.values())
+    assert cfg["packs"]["wm"] == [bad, good]
+
+    cfg["packs"] = {"wm": [good], "gm": [bad]}
+    page = A.build(cfg=cfg)
+    menus = {b.label: b for b in page.blocks.values() if isinstance(b, gr.Dropdown)}
+    assert menus["WM pack"].value == good["label"]
+    assert menus["GM pack"].choices == [] and not menus["GM pack"].interactive
+    assert any("The grey-matter choice is missing" in b.value
+               for b in page.blocks.values() if isinstance(b, gr.Markdown))
+    assert not any(fn.api_name == "run_pipeline" for fn in page.fns.values())
 
 
 def test_the_asset_is_refused_by_name_when_its_revision_or_manifest_is_gone(monkeypatch, tmp_path):
@@ -895,21 +917,17 @@ def test_the_asset_is_refused_by_name_when_its_revision_or_manifest_is_gone(monk
     assert B.asset_refusal(str(tmp_path)) is None
 
 
-def test_the_brain_names_every_input_it_cannot_read_and_says_nothing_when_all_read(monkeypatch):
-    """The page's text lists the asset and each pack of both menus with its reason, under the title and the sentence that
-    the packs are being re-walked for dmipy 3.0; with every input readable there is no text."""
+def test_the_brain_names_the_missing_asset_and_pack(monkeypatch):
     cfg = BRAIN_TOML
-    uris = [p["uri"] for t in ("wm", "gm") for p in cfg["packs"][t]]
+    cylinder, sphere = (cfg["packs"][t][0]["uri"] for t in ("wm", "gm"))
     monkeypatch.setattr(B, "asset_refusal", lambda w: "the Hub has no manifest.json of the asset")
-    monkeypatch.setattr(B, "pack_refusal", lambda u: None if u == uris[1] else f"reason of {u.rsplit('/', 1)[-1]}")
+    monkeypatch.setattr(B, "check_pack", lambda u: ({}, None) if u == cylinder else (None, "the reader refused it"))
     title, text = B.Brain.unavailable(cfg)
     assert title == cfg["describe"]["title"] and text.startswith(f"# {title}")
-    assert "its packs are being re-walked for dmipy 3.0" in text and "the Hub has no manifest.json of the asset" in text
-    for u in uris:
-        assert (u in text) == (u != uris[1]), u
-    assert text.count("\n- ") == 4
+    assert "the Hub has no manifest.json of the asset" in text
+    assert "The grey-matter choice is missing" in text and sphere in text and cylinder not in text
     monkeypatch.setattr(B, "asset_refusal", lambda w: None)
-    monkeypatch.setattr(B, "pack_refusal", lambda u: None)
+    monkeypatch.setattr(B, "check_pack", lambda u: ({}, None))
     assert B.Brain.unavailable(cfg) is None
 
 
@@ -922,11 +940,11 @@ def test_the_brain_page_is_the_text_instead_of_a_crash_and_the_disco_page_is_una
     from space.sources import disco as D
     cfg = BRAIN_TOML
     monkeypatch.setattr(B, "asset_refusal", lambda w: "the Hub has no manifest.json of the asset")
-    monkeypatch.setattr(B, "pack_refusal", lambda u: "it is not in its dataset on the Hub")
+    monkeypatch.setattr(B, "check_pack", lambda u: (None, "it is not in its dataset on the Hub"))
     monkeypatch.setattr(B.Brain, "describe", classmethod(lambda cls, c: (_ for _ in ()).throw(AssertionError("the asset was read"))))
     demo = A.build(cfg=cfg)
     texts = [b.value for b in demo.blocks.values() if isinstance(b, gr.Markdown)]
-    assert demo.title == cfg["describe"]["title"] and len(texts) == 1 and "its packs are being re-walked for dmipy 3.0" in texts[0]
+    assert demo.title == cfg["describe"]["title"] and len(texts) == 1 and "The grey-matter choice is missing" in texts[0]
     assert not any(isinstance(b, gr.Button) for b in demo.blocks.values())
     disco = P.config()
     assert D.Layout.unavailable(disco) is None and D.Columns.unavailable(disco) is None

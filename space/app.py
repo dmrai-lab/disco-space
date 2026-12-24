@@ -67,6 +67,11 @@ def _load():
             try:
                 t0 = time.perf_counter()
                 cfg = P.config()
+                S = sources.source_class(cfg)
+                cfg = S.checked_config(cfg)
+                refusal = S.unavailable(cfg)
+                if refusal is not None:
+                    raise ValueError(refusal[1])
                 src = sources.source(cfg)
                 _state["warm"] = src.warm_in_background()           # the brain's warm-up runs beside the serving page
                 _state["regions"] = V.region_markers(src.regions)
@@ -602,8 +607,11 @@ def estimated_seconds(preset, n_b0, snr_on, snr, density, max_angle, step_mm, ke
     not a generous one; 480 when the inputs make no protocol (the refusal is a ``ValueError``; any other error is a
     defect and raises)."""
     try:
-        cfg = P.config()
+        cfg = _state["cfg"] if _state["source"] is not None else P.config()
         S = sources.source_class(cfg)
+        cfg = S.checked_config(cfg)
+        if cfg.get("pack_notices") and not all(cfg["packs"].values()):
+            return 480
         n = len(S.panel(cfg).fields)
         protocol = _protocol_from_inputs(S, cfg, preset, n_b0, *rest[n:], scheme=scheme_file, full=S.mode == "full")
     except ValueError:
@@ -734,12 +742,14 @@ def _widget(c):
     raise ValueError(f"unknown control kind {c.kind!r}")
 
 
-def unavailable_page(title, text):
+def unavailable_page(title, text, menus=None):
     """The Blocks of a source whose inputs cannot be read: its text (:meth:`space.pipeline.Source.unavailable`) and nothing
     to run."""
     import gradio as gr
     with gr.Blocks(title=title) as demo:
         gr.Markdown(text)
+        for label, choices in (menus or {}).items():
+            gr.Dropdown(label=label, choices=choices, value=choices[0] if choices else None, interactive=bool(choices))
     return demo
 
 
@@ -762,9 +772,11 @@ def build(runner=None, cfg=None):
     import gradio as gr
     cfg = cfg or P.config()
     S = sources.source_class(cfg)
+    cfg = S.checked_config(cfg)
     refusal = S.unavailable(cfg)
     if refusal is not None:
-        return unavailable_page(*refusal)
+        menus = {f"{t.upper()} pack": list(S.pack_menu(cfg, t)) for t in ("wm", "gm")} if cfg["source"] == "brain" else None
+        return unavailable_page(*refusal, menus=menus)
     d = S.describe(cfg)
     full = S.mode == "full"
     shapes = S.shapes_of(cfg); presets = S.presets(cfg) + [CUSTOM] + ([UPLOADED] if full else [])
@@ -778,6 +790,8 @@ def build(runner=None, cfg=None):
                "seconds the configured run reserves and which of those can start it; a request above your quota is refused "
                "before it starts, so log in to Hugging Face in this browser if you want more than one run a day." if runner is not None else "")
             + "\n\n**Fixed here:** " + "; ".join(d["fixed"]) + ".")
+        if cfg.get("pack_notices"):
+            gr.Markdown("\n".join(cfg["pack_notices"]))
         result = gr.State(None)
         with gr.Tabs():
             opening = opening_html(cfg)

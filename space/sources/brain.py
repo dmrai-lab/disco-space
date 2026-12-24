@@ -97,26 +97,28 @@ def manifest(where):
         return json.load(f)
 
 
+def _segment_table(meta, uri):
+    """The reader's window count and duration, and the number of block boundaries per window."""
+    walk = meta["walk_params"]
+    windows = walk["windows"]
+    n, duration = int(windows["n"]), float(windows["T"])
+    h = float(walk["block"]["h"])
+    if n < 1 or not np.isfinite(duration) or not np.isfinite(h) or duration <= 0 or h <= 0:
+        raise ValueError(f"{uri}: invalid window count, duration or block length")
+    blocks = round(duration / h)
+    if blocks < 1 or not np.isclose(blocks * h, duration, rtol=1e-6, atol=0):
+        raise ValueError(f"{uri}: the window duration is not a whole number of blocks")
+    return dict(n=n, n_t=blocks + 1, T=duration)
+
+
 @functools.lru_cache(maxsize=16)
 def declared_segments(uri):
-    """The segment table ``{n, n_t, T}`` (RPK.md 4.3) a pack declares, read without its arrays: a Hub pack's
-    record in its dataset's ``manifest.json`` (``hf://owner/name/path``), a local pack's header."""
-    from dmipy_replay.replay.hub import MANIFEST, is_hub_uri, parse_uri
+    """Read the window table from a pack's header without loading its arrays."""
+    from dmipy_replay import ReplayPack
+    from dmipy_replay.replay.hub import is_hub_uri
     from dmipy_sim.replay.publish import header_of
-    if is_hub_uri(uri):
-        from huggingface_hub import hf_hub_download
-        repo, path = parse_uri(uri)
-        with open(hf_hub_download(repo, MANIFEST, repo_type="dataset")) as f:
-            rows = [r for r in json.load(f).get("packs") or [] if r.get("path") == path]
-        if not rows:
-            raise ValueError(f"{uri}: the dataset {repo} holds no record of this pack (its manifest.json)")
-        seg = rows[0].get("segments")
-    else:
-        seg = header_of(uri)["walk_params"].get("segments")
-    if not seg:
-        raise ValueError(f"{uri}: no declared segment table (walk_params.segments, RPK.md 4.3) in its "
-                         f"{'record' if is_hub_uri(uri) else 'header'}")
-    return dict(n=int(seg["n"]), n_t=int(seg["n_t"]), T=float(seg["T"]))
+    meta = ReplayPack.open(uri).meta if is_hub_uri(uri) else header_of(uri)
+    return _segment_table(meta, uri)
 
 
 def _is_404(e):
@@ -606,7 +608,7 @@ class Brain(P.Source):
         first save sits at or beyond ``T_acq`` is not reached, so the save at a window's end belongs to that window
         alone. A pack of one window (``n = 1``) is reached as one window whatever the class; ``k``
         above ``n`` is an acquisition beyond the walk (:meth:`windows_needed` refuses it)."""
-        seg = (segments.get("walk_params") or {}).get("segments") if "walk_params" in segments else segments
+        seg = segments["walk_params"]["windows"] if "walk_params" in segments else segments
         out = {}
         for name in map(str, np.unique(meas.shape)):
             if int(seg["n"]) <= 1:
@@ -623,6 +625,10 @@ class Brain(P.Source):
         seg = self.segments(tissue, label)
         reach = self.windows_reached(seg, meas)
         for name, k in reach.items():
+            TE = float(self.shapes[name]["TE"])
+            if int(seg["n"]) == 1 and TE > seg["T"] * (1 + 1e-9):
+                raise ValueError(f"the {tissue.upper()} pack {label!r} is a {seg['T'] * 1e3:g} ms walk: "
+                                 f"it cannot play the class {name!r} at TE {TE * 1e3:g} ms")
             if k > int(seg["n"]):
                 raise ValueError(f"the {tissue.upper()} pack {label!r} declares {seg['n']} window(s) of {float(seg['T']) * 1e3:g} ms: "
                                  f"the class {name!r} (TE {float(self.shapes[name]['TE']) * 1e3:g} ms) reaches window {k - 1}")
@@ -687,8 +693,9 @@ class Brain(P.Source):
             title=d["title"],
             heading=(f"# {d['title']}\n" + d["heading"]),
             acquisition=("A shell's **pulse timing** (δ, Δ, TE; square pulses) is one of the classes below, each played by the packs' "
-                         "walks, stored in windows (125 ms for the windowed packs): a class reads the windows its acquisition reaches, and a timing beyond the "
-                         "walk is refused by name; the b-values, the directions and their number, the "
+                         "walks. The canonical walks last 100 ms. The 1 s white-matter walk and the 250 ms grey-matter walk "
+                         "are unavailable. Requests beyond the selected walk, including the 160 ms long-TE and 184 ms "
+                         "long stimulated echo, are refused by timing class. You can choose the b-values, the directions and their number, the "
                          "tissue, the proton densities, the packs, the SNR and the tracker are free. The first preset is the scan's own "
                          "protocol, its directions turned into the image frame. Timing classes: "
                          + "; ".join(f"`{n}` = {t['label']}" for n, t in cls.shape_table(cfg).items()) + "."),
@@ -696,8 +703,9 @@ class Brain(P.Source):
                     "isotropic distribution, free water in closed form, each weighted by its fraction and proton density M0 "
                     "(relative to CSF). **SNR is defined at M0 = 1**, the b = 0 signal of a pure-CSF voxel before relaxation, so "
                     "lowering a tissue's M0 lowers its SNR. The **field** tier is the WM pack's myelin-sheath susceptibility at the "
-                    "scanner's field and direction (given in the scanner frame; the head's own susceptibility is not modelled); the "
-                    "GM pack and free water carry no field source. The packs' responses to the presets and the field presets are "
+                    "scanner's field and direction (given in the scanner frame). The canonical cylinder has no myelin sheath, "
+                    "so changing this tier has no effect on its replay. The GM pack and free water carry no field source. "
+                    "The packs' responses to the presets and the field presets are "
                     "computed once when the Space starts; any other (a custom protocol, a field or tissue not seen before) is "
                     "computed inside the GPU call and is part of what the run reserves. The pack menu is the "
                     "configuration's list; the WM pack's contact tier uses the catalogue's white-matter ρ₂, the GM pack's walls take "
@@ -1322,7 +1330,7 @@ class Brain(P.Source):
             seg = self.segments(tissue, label); held = self.windows_held(pk, seg)
             rows.append([f"{tissue.upper()} pack {label}", f"{pk.meta.get('id')}, {pk.n_walkers:,} walkers, {self.walk_seconds(pk) * 1e3:g} ms walk, "
                                                           f"windows held / declared {held} / {seg['n']} of {float(seg['T']) * 1e3:g} ms "
-                                                          f"({self.saves_spanned(seg, held):,} of {self.saves_spanned(seg, seg['n']):,} saves at "
+                                                          f"({self.saves_spanned(seg, held):,} of {self.saves_spanned(seg, seg['n']):,} block boundaries at "
                                                           f"{float(seg['T']) / (int(seg['n_t']) - 1) * 1e6:.4g} µs), certified floor (max) {_floor(pk):.4g}"])
         return rows + super().accuracy(res)
 

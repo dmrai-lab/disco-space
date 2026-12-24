@@ -933,3 +933,16 @@ def test_the_brain_page_is_the_text_instead_of_a_crash_and_the_disco_page_is_una
     monkeypatch.setattr(B.Brain, "unavailable", classmethod(lambda cls, c: (_ for _ in ()).throw(AssertionError("the brain was consulted"))))
     page = A.build(cfg=disco)
     assert page.title == D.Disco.describe(disco)["title"] and any(isinstance(b, gr.Button) for b in page.blocks.values())
+
+
+@pytest.mark.parametrize("name,echo", [("long-TE-d30-D120", 160), ("ste-d12-TM150", 184)])
+def test_a_long_echo_names_the_timing_and_pack_before_loading(name, echo, monkeypatch):
+    cfg = BRAIN_TOML
+    src = B.Brain.__new__(B.Brain)
+    src.cfg = cfg
+    src.shapes = cfg["shapes"]
+    src.packs = {}
+    monkeypatch.setattr(B, "declared_segments", lambda uri: dict(n=1, n_t=1006, T=0.1))
+    ph = B.Brain.physics_from(cfg, default_values(cfg))
+    with pytest.raises(ValueError, match=rf"WM pack 'canonical cylinder.*100 ms walk: .*class '{name}' at TE {echo} ms"):
+        src.validate(_class(name), ph)

@@ -106,7 +106,8 @@ if __name__ == "__main__":
     from space import startlog
     from space.limits import cpu_quota
     from space.sources.disco import hub_blobs
-    logger = startlog.start(cache=hub_blobs(A.P.config()["data"]), cpus=cpu_quota())
+    data = A.P.config().get("data")
+    logger = startlog.start(cache=hub_blobs(data) if data is not None else None, cpus=cpu_quota())
     try:
         st = A._load()                                   # the layout from the Hub, once per container, on the CPU side
     finally:

@@ -18,8 +18,9 @@ The same application as `rfick/disco-replay` (dmrai-lab/disco-space), serving `s
 a real brain as a compositional replay phantom. The input is the multi-tissue CSD of one scan, MASiVar `sub-cIs1`
 (OpenNeuro ds003416, Cai et al. MRM 2021, CC0): its white-matter FOD field, its WM / GM / CSF fractions and an
 84-region parcellation, made once offline and published as the dataset `SubstrateCommons/masivar-brain`. Each run
-composes every brain voxel from two replay packs (CACTUS axons for WM, packed spheres for GM; free water in closed
-form for CSF) at the chosen acquisition, tissue and scanner, adds Rician noise, estimates the tissue responses from
+composes every brain voxel from two replay packs (a 2 µm canonical cylinder for WM and a 10.1 µm sphere standing in
+for a cell body; free water in closed form for CSF). Both walks last 100 ms. The page names longer timing requests it
+cannot serve. At the chosen acquisition, tissue and scanner it adds Rician noise, estimates the tissue responses from
 the replayed data, fits CSD, tracks from the white matter and scores the 84 x 84 connectome (and its 14 lobar groups)
 against the connectome of the input FOD tracked with the same tracker, settings, seeds and key. Source and pins:
 https://github.com/dmrai-lab/disco-space (`requirements-zero.txt`, `app.py`, `space/sources/brain.py`).

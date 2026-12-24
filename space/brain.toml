@@ -29,9 +29,8 @@ Delta = 0.055
 TE = 0.100
 
 # The timing classes a shell plays (square pulses; delta / Delta / TE in seconds, kind = "pgste" a stimulated echo
-# storing for TM = Delta - delta, whose TE = 2 t_store + TM includes the storage). A pack is its walk in windows
-# (RPK.md 4.3; 125 ms for the menu's windowed packs); a class reads the windows its acquisition reaches
-# (Brain.windows_reached: the classes up to TE 100 ms window 0), and a class beyond a pack's walk or its declared windows is refused by name. The scan's own class
+# storing for TM = Delta - delta, whose TE = 2 t_store + TM includes the storage). Each class reads the windows its
+# acquisition reaches. A timing beyond the walk is refused by name. The scan's own class
 # (`scan`) comes from the asset's manifest.
 [shapes."d12-D24"]
 label = "clinical δ 12 / Δ 24 ms, TE 60 ms"
@@ -54,15 +53,15 @@ delta = 0.012
 Delta = 0.048
 TE = 0.070
 kind = "pgste"
-# The classes only a walk longer than 100 ms plays (two windows of the 1 s pack); a 100 ms pack refuses them by name.
+# These timings need a walk longer than 100 ms and are refused by name with the canonical packs.
 [shapes."ste-d12-TM150"]
-label = "long stimulated echo δ 12 / TM 150 ms (Δ 162 ms), TE 184 ms: a walk beyond 100 ms (two windows)"
+label = "long stimulated echo δ 12 / TM 150 ms (Δ 162 ms), TE 184 ms: a walk beyond 100 ms"
 delta = 0.012
 Delta = 0.162
 TE = 0.184
 kind = "pgste"
 [shapes."long-TE-d30-D120"]
-label = "long-TE δ 30 / Δ 120 ms, TE 160 ms: a walk beyond 100 ms (two windows)"
+label = "long-TE δ 30 / Δ 120 ms, TE 160 ms: a walk beyond 100 ms"
 delta = 0.030
 Delta = 0.120
 TE = 0.160
@@ -102,17 +101,13 @@ refused = [
 ]
 tolerance = 0.01
 
-# The pack menu per tissue (the first is the default): a label and a pack URI (hf:// or a local path, as
-# dmipy_replay.phantom.PackSubstrate resolves it). A Hub pack declaring several windows loads the windows a run reaches
-# (Brain.pack); a local path or a one-window pack loads whole. SubstrateCommons family records feed this later (disco-space#8, decision 5).
+# The first readable pack per tissue is the default.
 [packs]
 wm = [
-  { label = "CACTUS single bundle, 1 s walk in 125 ms windows (1280 Hz)", uri = "hf://SubstrateCommons/cactus-axons/packs/single_bundle_1s_c3_seg125ms.rpk" },
   { label = "canonical cylinder, 2 µm, 100 ms", uri = "hf://SubstrateCommons/canonical-pores/packs/cylinder/d02.00um.rpk" },
 ]
 gm = [
-  { label = "grey-matter spheres, 250 ms in 125 ms windows (240 Hz)", uri = "hf://SubstrateCommons/grey-matter-spheres/packs/packed_spheres_leaky_250ms_c2_seg125ms.rpk" },
-  { label = "grey-matter spheres, 100 ms", uri = "hf://SubstrateCommons/grey-matter-spheres/packs/gm_spheres_100ms.rpk" },
+  { label = "a sphere of 10.1 µm, standing in for a cell body", uri = "hf://SubstrateCommons/canonical-pores/packs/sphere/d10.10um.rpk" },
 ]
 
 # The compute backend: the brain's replay contraction is torch on the device; the CSD solver and the tracker follow

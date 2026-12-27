@@ -56,12 +56,6 @@ FIELD_LAW_REFUSAL = ("Its own gradient (the permanent magnet's field law, 1.4 mT
                      "two weeks of one device. The DiSCo Space plays the Swoop exactly.")
 
 
-#: what the page says when the brain cannot be composed from the inputs its configuration names
-UNAVAILABLE = ("**The brain page is not available: its packs are being re-walked for dmipy 3.0.** It composes a brain from one "
-               "white-matter pack and one grey-matter pack and refuses to run until every input its configuration names is one "
-               "this release serves. What is absent or refused now:")
-
-
 # ---- the asset ---------------------------------------------------------------------------------------------------------
 
 def asset_location(cfg):
@@ -97,26 +91,28 @@ def manifest(where):
         return json.load(f)
 
 
+def _segment_table(meta, uri):
+    """The reader's window count and duration, and the number of block boundaries per window."""
+    walk = meta["walk_params"]
+    windows = walk["windows"]
+    n, duration = int(windows["n"]), float(windows["T"])
+    h = float(walk["block"]["h"])
+    if n < 1 or not np.isfinite(duration) or not np.isfinite(h) or duration <= 0 or h <= 0:
+        raise ValueError(f"{uri}: invalid window count, duration or block length")
+    blocks = round(duration / h)
+    if blocks < 1 or not np.isclose(blocks * h, duration, rtol=1e-6, atol=0):
+        raise ValueError(f"{uri}: the window duration is not a whole number of blocks")
+    return dict(n=n, n_t=blocks + 1, T=duration)
+
+
 @functools.lru_cache(maxsize=16)
 def declared_segments(uri):
-    """The segment table ``{n, n_t, T}`` (RPK.md 4.3) a pack declares, read without its arrays: a Hub pack's
-    record in its dataset's ``manifest.json`` (``hf://owner/name/path``), a local pack's header."""
-    from dmipy_replay.replay.hub import MANIFEST, is_hub_uri, parse_uri
+    """Read the window table from a pack's header without loading its arrays."""
+    from dmipy_replay import ReplayPack
+    from dmipy_replay.replay.hub import is_hub_uri
     from dmipy_sim.replay.publish import header_of
-    if is_hub_uri(uri):
-        from huggingface_hub import hf_hub_download
-        repo, path = parse_uri(uri)
-        with open(hf_hub_download(repo, MANIFEST, repo_type="dataset")) as f:
-            rows = [r for r in json.load(f).get("packs") or [] if r.get("path") == path]
-        if not rows:
-            raise ValueError(f"{uri}: the dataset {repo} holds no record of this pack (its manifest.json)")
-        seg = rows[0].get("segments")
-    else:
-        seg = header_of(uri)["walk_params"].get("segments")
-    if not seg:
-        raise ValueError(f"{uri}: no declared segment table (walk_params.segments, RPK.md 4.3) in its "
-                         f"{'record' if is_hub_uri(uri) else 'header'}")
-    return dict(n=int(seg["n"]), n_t=int(seg["n_t"]), T=float(seg["T"]))
+    meta = ReplayPack.open(uri).meta if is_hub_uri(uri) else header_of(uri)
+    return _segment_table(meta, uri)
 
 
 def _is_404(e):
@@ -142,33 +138,30 @@ def asset_refusal(where):
     return None
 
 
-def pack_refusal(uri):
-    """Why this page cannot serve the pack at ``uri``, or None: the pack is absent from the Hub or from the disk, the reader
-    refuses its format (the reader's own message names what it does not read), or its window record is not the segment
-    table this page reads (:func:`declared_segments`). A Hub pack is read for its header and its dataset's record only;
-    an error that says nothing about the pack (the Hub unreachable) is raised, not named."""
-    from dmipy_replay import ReplayPack
+def _open_pack(uri, name, *, windows=None):
+    """Use the reader's pack loader with the same defaults as a replay."""
+    from dmipy_replay.phantom import PackSubstrate
+
+    return PackSubstrate(uri, m0=1.0, name=name, windows=windows).pack
+
+
+@functools.lru_cache(maxsize=16)
+def check_pack(uri):
+    """Open the entire menu pack once per process and return its window table or a visible refusal."""
     from dmipy_replay.replay.hub import is_hub_uri
-    if is_hub_uri(uri):
-        try:
-            ReplayPack.open(uri)
-        except ValueError as e:
-            return f"the reader refuses it: {e}"
-        except Exception as e:
-            if _is_404(e):
-                return "it is not in its dataset on the Hub"
-            raise
-    elif not os.path.exists(uri):
-        return "there is no such file"
+
     try:
-        declared_segments(uri)
-    except ValueError as e:
-        return f"this page cannot read its window record: {e}"
+        pack = _open_pack(uri, uri)
+    except FileNotFoundError:
+        return None, "there is no such file"
     except Exception as e:
-        if _is_404(e):
-            return "its dataset has no manifest.json to read the window record from"
-        raise
-    return None
+        if is_hub_uri(uri) and _is_404(e):
+            return None, "it is not in its dataset on the Hub"
+        return None, f"the reader could not open it ({type(e).__name__}): {e}"
+    try:
+        return _segment_table(pack.meta, uri), None
+    except (KeyError, TypeError, ValueError, OverflowError) as e:
+        return None, f"this page cannot read its window record: {e}"
 
 
 def image_rotation(man):
@@ -565,25 +558,40 @@ class Brain(P.Source):
         return out
 
     @classmethod
+    def checked_config(cls, cfg):
+        """Keep readable packs in menu order and record the reason for each removal."""
+        if "pack_notices" in cfg:
+            return cfg
+        packs, tables, notices = {}, {}, []
+        for tissue in ("wm", "gm"):
+            packs[tissue] = []
+            for entry in cfg["packs"][tissue]:
+                uri = entry["uri"]
+                table, why = check_pack(uri)
+                if why is None:
+                    packs[tissue].append(entry)
+                    tables[uri] = table
+                else:
+                    notices.append(f"- The {tissue.upper()} pack **{entry['label']}** (`{uri}`) was left off the menu. {why}")
+        return {**cfg, "packs": packs, "pack_tables": tables, "pack_notices": notices}
+
+    @classmethod
     def unavailable(cls, cfg):
-        """``(title, text)`` when the brain cannot be composed from the inputs the configuration names -- the asset's
-        manifest, or a pack of either menu, is absent, refused by the reader or not readable by this page
-        (:func:`asset_refusal`, :func:`pack_refusal`) -- the text naming each input and why; None when every input reads.
-        The Space serves this text as its page instead of failing to start."""
-        found = []
+        """Explain which inputs are missing when a brain replay cannot run."""
+        cfg = cls.checked_config(cfg)
         where = asset_location(cfg)
         why = asset_refusal(where)
+        missing = []
         if why:
-            found.append(f"- the asset `{where}`: {why}")
-        for tissue in ("wm", "gm"):
-            for p in cfg["packs"][tissue]:
-                why = pack_refusal(p["uri"])
-                if why:
-                    found.append(f"- the {tissue.upper()} pack \"{p['label']}\" `{p['uri']}`: {why}")
-        if not found:
+            missing.append(f"The brain asset `{where}` is unavailable because {why}.")
+        if not cfg["packs"]["wm"]:
+            missing.append("The white-matter choice is missing because no configured white-matter pack could be opened.")
+        if not cfg["packs"]["gm"]:
+            missing.append("The grey-matter choice is missing because no configured cell-body sphere could be opened.")
+        if not missing:
             return None
         title = cfg["describe"]["title"]
-        return title, "\n\n".join([f"# {title}", UNAVAILABLE, "\n".join(found)])
+        return title, "\n\n".join([f"# {title}", *missing, "\n".join(cfg["pack_notices"])]).rstrip()
 
     @classmethod
     def pack_menu(cls, cfg, tissue):
@@ -596,7 +604,9 @@ class Brain(P.Source):
         menu = self.pack_menu(self.cfg, tissue)
         if label not in menu:
             raise ValueError(f"no {tissue.upper()} pack {label!r}; the menu is {list(menu)}")
-        return declared_segments(menu[label])
+        uri = menu[label]
+        tables = self.cfg.get("pack_tables", {})
+        return tables[uri] if uri in tables else declared_segments(uri)
 
     def windows_reached(self, segments, meas):
         """``{class: k}``: per timing class of ``meas``, the number of the pack's windows its acquisition reaches.
@@ -606,7 +616,7 @@ class Brain(P.Source):
         first save sits at or beyond ``T_acq`` is not reached, so the save at a window's end belongs to that window
         alone. A pack of one window (``n = 1``) is reached as one window whatever the class; ``k``
         above ``n`` is an acquisition beyond the walk (:meth:`windows_needed` refuses it)."""
-        seg = (segments.get("walk_params") or {}).get("segments") if "walk_params" in segments else segments
+        seg = segments["walk_params"]["windows"] if "walk_params" in segments else segments
         out = {}
         for name in map(str, np.unique(meas.shape)):
             if int(seg["n"]) <= 1:
@@ -623,6 +633,10 @@ class Brain(P.Source):
         seg = self.segments(tissue, label)
         reach = self.windows_reached(seg, meas)
         for name, k in reach.items():
+            TE = float(self.shapes[name]["TE"])
+            if int(seg["n"]) == 1 and TE > seg["T"] * (1 + 1e-9):
+                raise ValueError(f"the {tissue.upper()} pack {label!r} is a {seg['T'] * 1e3:g} ms walk: "
+                                 f"it cannot play the class {name!r} at TE {TE * 1e3:g} ms")
             if k > int(seg["n"]):
                 raise ValueError(f"the {tissue.upper()} pack {label!r} declares {seg['n']} window(s) of {float(seg['T']) * 1e3:g} ms: "
                                  f"the class {name!r} (TE {float(self.shapes[name]['TE']) * 1e3:g} ms) reaches window {k - 1}")
@@ -640,15 +654,14 @@ class Brain(P.Source):
         records them as ``windows_present``); a local path or a one-window pack loads whole. A later request for
         more windows than it holds reloads with the larger range (the library fetches only the new ranges) and
         replaces the cached pack."""
-        from dmipy_replay.phantom import PackSubstrate
         from dmipy_replay.replay.hub import is_hub_uri
         key = (tissue, label)
         seg = self.segments(tissue, label)
         if key in self.packs and self.windows_held(self.packs[key], seg) >= int(k):
             return self.packs[key]
         uri = self.pack_menu(self.cfg, tissue)[label]
-        windows = {"windows": range(int(k))} if is_hub_uri(uri) and int(seg["n"]) > 1 else {}
-        self.packs[key] = PackSubstrate(uri, m0=1.0, name=f"{tissue}:{label}", **windows).pack
+        windows = range(int(k)) if is_hub_uri(uri) and int(seg["n"]) > 1 else None
+        self.packs[key] = _open_pack(uri, f"{tissue}:{label}", windows=windows)
         return self.packs[key]
 
     @staticmethod
@@ -687,17 +700,19 @@ class Brain(P.Source):
             title=d["title"],
             heading=(f"# {d['title']}\n" + d["heading"]),
             acquisition=("A shell's **pulse timing** (δ, Δ, TE; square pulses) is one of the classes below, each played by the packs' "
-                         "walks, stored in windows (125 ms for the windowed packs): a class reads the windows its acquisition reaches, and a timing beyond the "
-                         "walk is refused by name; the b-values, the directions and their number, the "
-                         "tissue, the proton densities, the packs, the SNR and the tracker are free. The first preset is the scan's own "
+                         "walks. The canonical walks last 100 ms. The 1 s white-matter walk and the 250 ms grey-matter walk "
+                         "are unavailable. Requests beyond the selected walk, including the 160 ms long-TE and 184 ms "
+                         "long stimulated echo, are refused by timing class. You can choose the b-values, the directions and their number, the "
+                         "tissue, the proton densities, the packs, the SNR and the tracker. The first preset is the scan's own "
                          "protocol, its directions turned into the image frame. Timing classes: "
                          + "; ".join(f"`{n}` = {t['label']}" for n, t in cls.shape_table(cfg).items()) + "."),
             tissue=("The replay composes three tissues per voxel: the WM pack contracted with the voxel's FOD, the GM pack as an "
                     "isotropic distribution, free water in closed form, each weighted by its fraction and proton density M0 "
                     "(relative to CSF). **SNR is defined at M0 = 1**, the b = 0 signal of a pure-CSF voxel before relaxation, so "
                     "lowering a tissue's M0 lowers its SNR. The **field** tier is the WM pack's myelin-sheath susceptibility at the "
-                    "scanner's field and direction (given in the scanner frame; the head's own susceptibility is not modelled); the "
-                    "GM pack and free water carry no field source. The packs' responses to the presets and the field presets are "
+                    "scanner's field and direction (given in the scanner frame). The canonical cylinder has no myelin sheath, "
+                    "so changing this tier has no effect on its replay. The GM pack and free water carry no field source. "
+                    "The packs' responses to the presets and the field presets are "
                     "computed once when the Space starts; any other (a custom protocol, a field or tissue not seen before) is "
                     "computed inside the GPU call and is part of what the run reserves. The pack menu is the "
                     "configuration's list; the WM pack's contact tier uses the catalogue's white-matter ρ₂, the GM pack's walls take "
@@ -1048,7 +1063,7 @@ class Brain(P.Source):
         tier alone (both at the first class's shells, within the windows ``meas`` reaches). Loads the windows of the
         chosen packs the classes reach (:meth:`windows_needed`, :meth:`pack`); computed every call and kept in this
         process's cache under :meth:`response_key` (:meth:`cached` reads it)."""
-        from dmipy_replay.phantom import FreeWater
+        from dmipy_replay.phantom import FreeWater, Pose
         from dmipy_replay.replay import so3
         t0 = time.perf_counter(); stages = {}
         wm_pack = self.pack("wm", physics.wm_pack, self.windows_needed("wm", physics.wm_pack, meas))
@@ -1058,7 +1073,8 @@ class Brain(P.Source):
         for name in np.unique(meas.shape):                                  # the walks and the WM pack's tiers, loaded
             self.validate(P.Protocol((P.Shell(str(name), 1.0, 1),), name="check"), physics)
         t_wm, t_gm, t_csf = physics.tissues(wm_pack, gm_pack)
-        pose = specimen_pose(self.asset.R, physics.b0_direction)
+        rotation = specimen_pose(self.asset.R, physics.b0_direction)
+        pose = Pose(rotation)
         A = axis_map()
         n = len(meas.bvals)
         classes = [np.flatnonzero(meas.shape == name) for name in np.unique(meas.shape)]
@@ -1068,12 +1084,12 @@ class Brain(P.Source):
         from dmipy_replay.acquisition.waveforms import rotate_waveform
         for rows in classes:
             if physics.scanner is None:
-                cls, played = np.zeros(len(self.vox), int), [self.sequence(meas, rows, pose, physics.slew_rate)]
+                cls, played = np.zeros(len(self.vox), int), [self.sequence(meas, rows, rotation, physics.slew_rate)]
             else:
                 cls, img = self.encoding(meas, physics, rows)
-                played = [rotate_waveform(q, pose) for q in img]
+                played = [rotate_waveform(q, rotation) for q in img]
             plan.append((rows, cls, len(seqs))); seqs += played
-        prof = self._profile_sequence(meas, classes[0], pose, physics.slew_rate)   # the explorer's curves ride in the same pass
+        prof = self._profile_sequence(meas, classes[0], rotation, physics.slew_rate)   # the explorer's curves ride in the same pass
         batch = seqs + ([prof[0]] if prof is not None else [])
         t = time.perf_counter()
         r_wm = wm_pack.pose_responses(batch, tissue=t_wm, scanner=physics.scanner_field, pose=pose, keep=(LMAX, 0), backend=POSE_BACKEND)
@@ -1100,7 +1116,7 @@ class Brain(P.Source):
             profile = dict(b=shells, angles=PROFILE_ANGLES, wm=(wm[1:] / wm[0]).reshape(len(shells), k_),
                            gm=(gm[1:] / gm[0]).reshape(len(shells), k_)[:, 0], csf=(csf[1:] / csf[0]).reshape(len(shells), k_)[:, 0])
         t = time.perf_counter()
-        b0 = self._tier_weights(meas, physics, wm_pack, gm_pack, pose, classes[0])
+        b0 = self._tier_weights(meas, physics, wm_pack, gm_pack, rotation, classes[0])
         stages["weights"] = time.perf_counter() - t
         floors = {"wm": _floor(wm_pack), "gm": _floor(gm_pack)}
         k = Kernels(C_wm, e_gm, e_csf, voxel_class, tuple(classes), dict(physics.m0), floors, time.perf_counter() - t0, profile, b0, stages)
@@ -1322,7 +1338,7 @@ class Brain(P.Source):
             seg = self.segments(tissue, label); held = self.windows_held(pk, seg)
             rows.append([f"{tissue.upper()} pack {label}", f"{pk.meta.get('id')}, {pk.n_walkers:,} walkers, {self.walk_seconds(pk) * 1e3:g} ms walk, "
                                                           f"windows held / declared {held} / {seg['n']} of {float(seg['T']) * 1e3:g} ms "
-                                                          f"({self.saves_spanned(seg, held):,} of {self.saves_spanned(seg, seg['n']):,} saves at "
+                                                          f"({self.saves_spanned(seg, held):,} of {self.saves_spanned(seg, seg['n']):,} block boundaries at "
                                                           f"{float(seg['T']) / (int(seg['n_t']) - 1) * 1e6:.4g} µs), certified floor (max) {_floor(pk):.4g}"])
         return rows + super().accuracy(res)
 

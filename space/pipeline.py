@@ -560,6 +560,11 @@ class Source:
         return {}
 
     @classmethod
+    def checked_config(cls, cfg):
+        """Return the configuration the page and its runtime should use at startup."""
+        return cfg
+
+    @classmethod
     def unavailable(cls, cfg):
         """``(title, text)`` when the inputs the configuration names cannot be read, the text naming each and why, else
         None: the Space then serves that text as its page. Read at startup, before the page is built. None here."""

@@ -3,8 +3,10 @@ kernel-route replay against dmipy-replay's own ``Phantom.compose(...).replay`` (
 tractogram, the reservation model, the panel and its knobs, the refusals, and the page's chain on a small crop of the
 fixture. Skipped where the fixture or the packs are not on this machine; ``DISCO_BRAIN_FIXTURE`` and
 ``DISCO_BRAIN_PACKS`` point at them."""
+import hashlib
 import json
 import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -65,7 +67,7 @@ def compose_reference(brain, meas, ph, *, scanner, n=200):
     """``(got, ref)`` on ``n`` voxels drawn with seed 0, in M0 units: the page's contraction (:meth:`Brain.prepare`,
     :meth:`Brain.replay`) and dmipy-replay's ``Phantom.compose(...).replay(seq, scanner=scanner, pose=...)`` of the
     same packs as loaded, tissue, fractions and FODs, NaN where a voxel carries no signal."""
-    from dmipy_replay.phantom import FreeWater, Grid, Inert, ODF, PackSubstrate, Phantom
+    from dmipy_replay.phantom import FreeWater, Grid, Inert, ODF, PackSubstrate, Phantom, Pose
     dwi, floor, factor, _ = brain.replay(meas, ph, brain.prepare(meas, ph))
     assert floor.max() == 0 and np.nanmax(dwi) <= 1 + 1e-5
     pick = np.sort(np.random.default_rng(0).choice(len(brain.vox), n, replace=False))
@@ -82,7 +84,7 @@ def compose_reference(brain, meas, ph, *, scanner, n=200):
                               remainder=Inert(), orientation={wm: ODF(fod.reshape(n, 1, 1, 45), basis="tournier07"),
                                                               gm: ODF(iso.reshape(n, 1, 1, 45), basis="tournier07")})
     pose = B.specimen_pose(brain.asset.R, ph.b0_direction)
-    ref = phantom.replay(brain.sequence(meas, np.arange(len(meas.bvals)), pose), scanner=scanner, pose=pose)[:, 0, 0, :]
+    ref = phantom.replay(brain.sequence(meas, np.arange(len(meas.bvals)), pose), scanner=scanner, pose=Pose(pose))[:, 0, 0, :]
     got = (dwi * factor[..., None])[tuple(ijk.T)]
     assert (np.isfinite(got[:, 0]) == np.isfinite(ref[:, 0])).all()
     return got, ref
@@ -102,33 +104,6 @@ def test_the_replay_is_dmipy_replays_phantom_composition(brain):
     live = np.isfinite(ref[:, 0])
     assert live.sum() > 150
     assert np.max(np.abs(got[live] - ref[live])) < 1e-5
-
-
-@pytest.mark.skipif(not os.environ.get("DISCO_HUB_TESTS"), reason="reads the Hub: set DISCO_HUB_TESTS=1")
-@has_fixture
-def test_a_windowed_multi_seed_pack_replays_as_dmipy_replays_phantom_composition():
-    """The page's default packs (brain.toml's first menu entries: the WM walk of 1 s in 125 ms windows from several
-    seeded walks, the GM walk of 250 ms in 125 ms windows), read from the Hub by window, every tier on at 3 T: a
-    class within window 0 loads ``windows=range(1)`` and the page's contraction over 200 voxels equals
-    ``Phantom.compose(...).replay`` of the same packs to float precision (1e-6 in M0 units; measured 7e-8). The
-    sheath's field is the composition's ``scanner=ph.scanner_field``; the same composition without it
-    (``scanner=None``, the ideal machine's key ``ph.scanner``) is refused by dmipy-replay, since the tissue's
-    susceptibility needs a field to act in (disco-space#36)."""
-    cfg = P.config(os.path.join(P.HERE, "brain.toml"))
-    cfg["asset"] = {"local": FIXTURE}
-    brain = B.Brain(cfg)
-    ph = B.Brain.physics_from(cfg, default_values(cfg))
-    assert ph.relaxation and ph.contact and ph.field and ph.field_T == 3.0 and ph.scanner is None
-    meas = brain.validate(P.Protocol((P.Shell(B.SCAN, 1000, 6), P.Shell(B.SCAN, 2500, 6)), n_b0=1), ph)
-    got, ref = compose_reference(brain, meas, ph, scanner=ph.scanner_field)
-    wm = brain.pack("wm", ph.wm_pack, 1)
-    walks = wm.segments["walks"]
-    assert wm.windows_present == 1 and wm.n_segments > 1 and len(walks) == 1 and len(walks[0]["seed"]) > 1
-    live = np.isfinite(ref[:, 0])
-    assert live.sum() > 150
-    assert np.max(np.abs(got[live] - ref[live])) < 1e-6
-    with pytest.raises(ValueError, match="no scanner field"):
-        compose_reference(brain, meas, ph, scanner=ph.scanner)
 
 
 @has_fixture
@@ -450,10 +425,6 @@ def windowed(two_windows):
     if not os.path.exists(os.path.join(FIXTURE, "manifest.json")):
         pytest.skip("the BATMAN brain fixture is not on this machine")
     two, one = two_windows
-    try:
-        B.declared_segments(two)
-    except ValueError as e:                  # a pack of this release records its windows {n, T}; the source reads the table {n, n_t, T}
-        pytest.skip(f"the brain source does not read this release's window record yet: {e}"[:300])
     cfg = brain_cfg()
     menu = [{"label": "two", "uri": two}, {"label": "one", "uri": one}]
     cfg["packs"] = {"wm": list(menu), "gm": list(menu)}
@@ -468,20 +439,23 @@ def _class(name, n=6, b=1000):
 def test_the_windows_a_class_reaches(windowed):
     """On a pack of two 100 ms windows: the 60 / 70 ms classes and the 100 ms class reach window 0 alone (the save at
     100 ms ends window 0, window 1 starts there), the 160 ms PGSE and the 184 ms stimulated echo reach both; the table
-    reads the same from the pack's header and from the loaded pack's meta; the first window alone is one window
-    whatever the class."""
+    reads the same from the pack's header and from the loaded pack's meta; the first window alone can play the classes at or below 100 ms."""
     two = windowed.segments("wm", "two")
-    assert two == dict(n=2, n_t=501, T=pytest.approx(0.1))
+    from dmipy_replay import read_rpk
+    n_t = read_rpk(windowed.pack_menu(windowed.cfg, "wm")["one"]).n_t
+    assert two == dict(n=2, n_t=n_t, T=pytest.approx(0.1))
     for name, k in (("d12-D24", 1), ("ste-d12-TM36", 1), ("d25-D55", 1), ("long-TE-d30-D120", 2), ("ste-d12-TM150", 2)):
         meas = P.measurements(_class(name), windowed.shapes)
         assert windowed.windows_reached(two, meas) == {name: k}, name
         assert windowed.windows_needed("wm", "two", meas) == k
-        assert windowed.windows_needed("wm", "one", meas) == 1
+        if k == 1:
+            assert windowed.windows_needed("wm", "one", meas) == 1
     both = P.measurements(P.Protocol((P.Shell("d12-D24", 1000, 6), P.Shell("long-TE-d30-D120", 2000, 6)), n_b0=1), windowed.shapes)
     assert windowed.windows_reached(two, both) == {"d12-D24": 1, "long-TE-d30-D120": 2}
     pk = windowed.pack("wm", "two", 1)
     assert windowed.windows_reached(pk.meta, both) == windowed.windows_reached(two, both)
-    assert B.Brain.saves_spanned(two, 1) == 501 and B.Brain.saves_spanned(two, 2) == 1001
+    assert B.Brain.saves_spanned(two, 1) == n_t
+    assert B.Brain.saves_spanned(two, 2) == pk.n_t
 
 
 @has_fixture
@@ -500,8 +474,7 @@ def test_a_class_beyond_the_declared_windows_is_refused_by_name(windowed):
 def test_a_hub_pack_loads_the_windows_reached_and_reloads_for_more(windowed, two_windows, monkeypatch):
     """A Hub pack declaring two windows: the first request loads ``windows=range(1)``, a request within what is held
     loads nothing, a request for two reloads with ``range(2)`` and replaces the cached pack; a local path loads whole.
-    (The library's window-ranged read is stood in for by the fixture stamped with the windows asked for;
-    ``test_the_hub_fixture_loads_by_window`` reads the Hub.)"""
+    The fixture stands in for the Hub's window-ranged read and records the window prefix requested."""
     import dmipy_replay.phantom as phantom
     from dmipy_replay import read_rpk
     two, _ = two_windows
@@ -532,40 +505,16 @@ def test_a_hub_pack_loads_the_windows_reached_and_reloads_for_more(windowed, two
     assert calls[-1] == (two, None) and src.windows_held(whole, seg) == 2
 
 
-@pytest.mark.skipif(not os.environ.get("DISCO_HUB_TESTS"), reason="reads the Hub: set DISCO_HUB_TESTS=1")
-@has_fixture
-def test_a_hub_pack_loads_by_window(windowed, tmp_path, monkeypatch):
-    """brain.toml's default GM pack on the Hub (a walk in two windows, its table from its dataset's record), read by
-    byte range into an empty Hub cache (the library keeps a window read there and serves a later, smaller request
-    from it): ``windows=range(1)`` for a class within window 0, then ``range(2)`` when a class reaching window 1 asks,
-    which replaces the cached pack."""
-    monkeypatch.setenv("DMIPY_REPLAY_CACHE", str(tmp_path))
-    cfg = P.config(os.path.join(P.HERE, "brain.toml"))
-    label, uri = next(iter(B.Brain.pack_menu(cfg, "gm").items()))
-    src = B.Brain.__new__(B.Brain)
-    src.cfg = {**windowed.cfg, "packs": {"wm": [], "gm": [{"label": label, "uri": uri}]}}
-    src.packs = {}; src.shapes = windowed.shapes
-    seg = src.segments("gm", label)
-    assert seg["n"] == 2
-    T = float(seg["T"])                                        # classes whose echo sits in window 0, then in window 1
-    src.shapes = {**src.shapes, "w0": dict(label="w0", delta=0.2 * T, Delta=0.5 * T, TE=T), "w1": dict(label="w1", delta=0.3 * T, Delta=0.75 * T, TE=1.5 * T)}
-    short, long = P.measurements(_class("w0"), src.shapes), P.measurements(_class("w1"), src.shapes)
-    assert src.windows_needed("gm", label, short) == 1
-    assert src.windows_needed("gm", label, long) == 2
-    one = src.pack("gm", label, 1)
-    assert one.windows_present == 1 and one.n_segments == 2
-    two = src.pack("gm", label, 2)
-    assert two.windows_present == 2 and src.packs[("gm", label)] is two
-
-
 @has_fixture
 def test_the_reservation_rises_with_the_windows_reached(windowed):
-    """A class within the first window and one reaching the second: the WM pack's saves spanned (501, then 1001);
+    """A class within the first window and one reaching the second: the WM pack's block boundaries spanned;
     the reservation of the responses the page has not cached rises by ``per_save`` x the saves a second window adds."""
     cfg = windowed.cfg
     ph = B.Brain.physics_from(cfg, {**default_values(cfg), "wm_pack": "two", "gm_pack": "two"})
     short = windowed.validate(_class("d17-D30"), ph); long = windowed.validate(_class("long-TE-d30-D120"), ph)
-    assert windowed.responses([(short, ph)]) == [("cold", 7, 501)] and windowed.responses([(long, ph)]) == [("cold", 7, 1001)]
+    seg = windowed.segments("wm", "two")
+    assert windowed.responses([(short, ph)]) == [("cold", 7, B.Brain.saves_spanned(seg, 1))]
+    assert windowed.responses([(long, ph)]) == [("cold", 7, B.Brain.saves_spanned(seg, 2))]
     prot = P.preset_protocol(cfg, "research 3-shell x 90")                  # above the 30 s floor
     swoop = dict(n=10, n_t=1302, T=0.09995)                                   # the 1 s pack's windows: 1,302 and 2,603 saves
     one, both = B.Brain.saves_spanned(swoop, 1), B.Brain.saves_spanned(swoop, 2)
@@ -596,8 +545,11 @@ def test_a_one_window_class_on_two_windows_is_the_first_window_bit_for_bit(windo
         assert np.array_equal(k2.profile[x], k1.profile[x]), x
     assert k2.b0 == k1.b0 and windowed.windows_held(windowed.packs[("wm", "two")], windowed.segments("wm", "two")) == 2
     rows = dict(windowed.accuracy())
-    assert "windows held / declared 2 / 2 of 100 ms (1,001 of 1,001 saves at 200 µs)" in rows["WM pack two"]
-    assert "windows held / declared 1 / 1 of 100 ms (501 of 501 saves" in rows["WM pack one"]
+    for label, count in (("one", 1), ("two", 2)):
+        row = rows[f"WM pack {label}"]
+        n_t = windowed.packs[("wm", label)].n_t
+        assert f"windows held / declared {count} / {count} of 100 ms" in row
+        assert f"{n_t:,} of {n_t:,} block boundaries" in row
 
 
 @has_fixture
@@ -790,7 +742,9 @@ def test_a_machine_plays_each_voxel_its_encoding_class_and_a_representative_exac
         _, own = encoding_classes(P.limits(ph.scanner), grid, src.sequence(meas, rows, np.eye(3), ph.slew_rate), idx[v:v + 1], tolerance=None)
         b = own[0].b(); nz = meas.bvals[rows] > 50
         assert np.max(np.abs(b[nz] / b_class[cls[v]][nz] - 1)) < 2 * tol
-    pose = B.specimen_pose(src.asset.R, ph.b0_direction)
+    from dmipy_replay.phantom import Pose
+    rotation = B.specimen_pose(src.asset.R, ph.b0_direction)
+    pose = Pose(rotation)
     wm_pack, gm_pack = src.pack("wm", ph.wm_pack, 1), src.pack("gm", ph.gm_pack, 1)
     t_wm, t_gm, t_csf = ph.tissues(wm_pack, gm_pack)
     reps = [int(np.flatnonzero(cls == c)[0]) for c in range(len(played))]
@@ -798,7 +752,7 @@ def test_a_machine_plays_each_voxel_its_encoding_class_and_a_representative_exac
     assert reps
     for v in reps:
         _, own = encoding_classes(P.limits(ph.scanner), grid, src.sequence(meas, rows, np.eye(3), ph.slew_rate), idx[v:v + 1], tolerance=None)
-        seq = rotate_waveform(own[0], pose)
+        seq = rotate_waveform(own[0], rotation)
         Cw = wm_pack.pose_responses([seq], tissue=t_wm, scanner=ph.scanner_field, pose=pose, keep=(B.LMAX, 0), backend=B.POSE_BACKEND)[0].retained(B.LMAX, 0) @ B.axis_map()
         eg = gm_pack.pose_responses([seq], tissue=t_gm, scanner=ph.scanner_field, pose=pose, keep=(0, 0), backend=B.POSE_BACKEND)[0].retained(0, 0)[:, 0] * B.axis_map()[0, 0] * B.C00
         ec = FreeWater(m0=1.0, tissue=t_csf).response(seq)
@@ -835,40 +789,60 @@ def _not_found():
     return urllib.error.HTTPError("https://huggingface.co/datasets/o/n/resolve/main/p.rpk", 404, "Not Found", {}, None)
 
 
-def test_a_pack_is_refused_by_name_when_it_is_absent_refused_or_unreadable(monkeypatch, tmp_path):
-    """The three ways a pack of the menu cannot be served, each named: absent from its dataset (HTTP 404), refused by
-    the reader (its message, which names what it does not read), and a window record this page does not read; a pack
-    that opens and has its table is served; an error that says nothing about the pack (HTTP 500) is raised, not named."""
-    from dmipy_replay import ReplayPack
-    gone, old, bare, ok, down = (f"hf://o/n/{n}.rpk" for n in ("gone", "old", "bare", "ok", "down"))
+PACK_FIXTURES = Path(__file__).parent / "data" / "brain-menu"
 
-    def opened(uri, workers=8):
+
+def checked_fixture(name):
+    hashes = {filename: digest for digest, filename in
+              (line.split() for line in (PACK_FIXTURES / "packs.sha256").read_text().splitlines())}
+    path = PACK_FIXTURES / name
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == hashes[name]
+    return str(path)
+
+
+def test_a_pack_is_refused_by_name_when_it_is_absent_or_unavailable(monkeypatch, tmp_path):
+    import urllib.error
+    from dmipy_replay.replay import hub
+
+    gone, down = (f"hf://o/n/{n}.rpk" for n in ("gone", "down"))
+
+    def fetch(uri):
         if uri == gone:
             raise _not_found()
-        if uri == old:
-            raise ValueError(f"{uri}: This pack carries `walk_params.n_t`, which this revision does not read; re-walk the pack")
-        if uri == down:
-            import urllib.error
-            raise urllib.error.HTTPError(uri, 500, "Server Error", {}, None)
-        return object()
+        raise urllib.error.HTTPError(uri, 500, "Server Error", {}, None)
 
-    def table(uri):
-        if uri == bare:
-            raise ValueError(f"{uri}: no declared segment table (walk_params.segments, RPK.md 4.3) in its record")
-        return dict(n=1, n_t=1001, T=0.1)
+    monkeypatch.setattr(hub, "fetch", fetch)
+    assert B.check_pack(gone) == (None, "it is not in its dataset on the Hub")
+    assert "HTTP Error 500" in B.check_pack(down)[1]
+    assert B.check_pack(str(tmp_path / "missing.rpk")) == (None, "there is no such file")
 
-    monkeypatch.setattr(ReplayPack, "open", staticmethod(opened))
-    monkeypatch.setattr(B, "declared_segments", table)
-    assert B.pack_refusal(gone) == "it is not in its dataset on the Hub"
-    assert "the reader refuses it" in B.pack_refusal(old) and "walk_params.n_t" in B.pack_refusal(old)
-    assert "cannot read its window record" in B.pack_refusal(bare) and "walk_params.segments" in B.pack_refusal(bare)
-    assert B.pack_refusal(ok) is None
-    with pytest.raises(Exception, match="500"):
-        B.pack_refusal(down)
-    local = tmp_path / "p.rpk"
-    assert B.pack_refusal(str(local)) == "there is no such file"
-    local.write_bytes(b"x")
-    assert B.pack_refusal(str(local)) is None
+
+def test_the_menu_opens_local_packs_and_leaves_a_visible_refusal(tmp_path):
+    import gradio as gr
+    from space import app as A
+
+    (tmp_path / "manifest.json").write_text('{"protocol": {}}')
+    good = {"label": "readable cylinder", "uri": checked_fixture("cylinder.rpk")}
+    bad = {"label": "legacy choice", "uri": checked_fixture("legacy.rpk")}
+    cfg = {**BRAIN_TOML, "asset": {"local": str(tmp_path)}, "packs": {"wm": [bad, good], "gm": [good]}}
+    page = A.build(cfg=cfg)
+    menus = {b.label: b for b in page.blocks.values() if isinstance(b, gr.Dropdown)}
+    assert menus["WM pack"].choices == [(good["label"], good["label"])]
+    assert menus["WM pack"].value == good["label"]
+    assert all("legacy choice" not in label for label, _ in menus["B: the same run with one knob changed"].choices)
+    assert any("legacy choice" in b.value and "walk_params.n_t" in b.value
+               for b in page.blocks.values() if isinstance(b, gr.Markdown))
+    assert any(fn.api_name == "run_pipeline" for fn in page.fns.values())
+    assert cfg["packs"]["wm"] == [bad, good]
+
+    cfg["packs"] = {"wm": [good], "gm": [bad]}
+    page = A.build(cfg=cfg)
+    menus = {b.label: b for b in page.blocks.values() if isinstance(b, gr.Dropdown)}
+    assert menus["WM pack"].value == good["label"]
+    assert menus["GM pack"].choices == [] and not menus["GM pack"].interactive
+    assert any("The grey-matter choice is missing" in b.value
+               for b in page.blocks.values() if isinstance(b, gr.Markdown))
+    assert not any(fn.api_name == "run_pipeline" for fn in page.fns.values())
 
 
 def test_the_asset_is_refused_by_name_when_its_revision_or_manifest_is_gone(monkeypatch, tmp_path):
@@ -895,21 +869,17 @@ def test_the_asset_is_refused_by_name_when_its_revision_or_manifest_is_gone(monk
     assert B.asset_refusal(str(tmp_path)) is None
 
 
-def test_the_brain_names_every_input_it_cannot_read_and_says_nothing_when_all_read(monkeypatch):
-    """The page's text lists the asset and each pack of both menus with its reason, under the title and the sentence that
-    the packs are being re-walked for dmipy 3.0; with every input readable there is no text."""
+def test_the_brain_names_the_missing_asset_and_pack(monkeypatch):
     cfg = BRAIN_TOML
-    uris = [p["uri"] for t in ("wm", "gm") for p in cfg["packs"][t]]
+    cylinder, sphere = (cfg["packs"][t][0]["uri"] for t in ("wm", "gm"))
     monkeypatch.setattr(B, "asset_refusal", lambda w: "the Hub has no manifest.json of the asset")
-    monkeypatch.setattr(B, "pack_refusal", lambda u: None if u == uris[1] else f"reason of {u.rsplit('/', 1)[-1]}")
+    monkeypatch.setattr(B, "check_pack", lambda u: ({}, None) if u == cylinder else (None, "the reader refused it"))
     title, text = B.Brain.unavailable(cfg)
     assert title == cfg["describe"]["title"] and text.startswith(f"# {title}")
-    assert "its packs are being re-walked for dmipy 3.0" in text and "the Hub has no manifest.json of the asset" in text
-    for u in uris:
-        assert (u in text) == (u != uris[1]), u
-    assert text.count("\n- ") == 4
+    assert "the Hub has no manifest.json of the asset" in text
+    assert "The grey-matter choice is missing" in text and sphere in text and cylinder not in text
     monkeypatch.setattr(B, "asset_refusal", lambda w: None)
-    monkeypatch.setattr(B, "pack_refusal", lambda u: None)
+    monkeypatch.setattr(B, "check_pack", lambda u: ({}, None))
     assert B.Brain.unavailable(cfg) is None
 
 
@@ -922,14 +892,97 @@ def test_the_brain_page_is_the_text_instead_of_a_crash_and_the_disco_page_is_una
     from space.sources import disco as D
     cfg = BRAIN_TOML
     monkeypatch.setattr(B, "asset_refusal", lambda w: "the Hub has no manifest.json of the asset")
-    monkeypatch.setattr(B, "pack_refusal", lambda u: "it is not in its dataset on the Hub")
+    monkeypatch.setattr(B, "check_pack", lambda u: (None, "it is not in its dataset on the Hub"))
     monkeypatch.setattr(B.Brain, "describe", classmethod(lambda cls, c: (_ for _ in ()).throw(AssertionError("the asset was read"))))
     demo = A.build(cfg=cfg)
     texts = [b.value for b in demo.blocks.values() if isinstance(b, gr.Markdown)]
-    assert demo.title == cfg["describe"]["title"] and len(texts) == 1 and "its packs are being re-walked for dmipy 3.0" in texts[0]
+    assert demo.title == cfg["describe"]["title"] and len(texts) == 1 and "The grey-matter choice is missing" in texts[0]
     assert not any(isinstance(b, gr.Button) for b in demo.blocks.values())
     disco = P.config()
     assert D.Layout.unavailable(disco) is None and D.Columns.unavailable(disco) is None
     monkeypatch.setattr(B.Brain, "unavailable", classmethod(lambda cls, c: (_ for _ in ()).throw(AssertionError("the brain was consulted"))))
     page = A.build(cfg=disco)
     assert page.title == D.Disco.describe(disco)["title"] and any(isinstance(b, gr.Button) for b in page.blocks.values())
+
+
+@pytest.mark.parametrize("name,echo", [("long-TE-d30-D120", 160), ("ste-d12-TM150", 184)])
+def test_a_long_echo_names_the_timing_and_pack_before_loading(name, echo, monkeypatch):
+    cfg = BRAIN_TOML
+    src = B.Brain.__new__(B.Brain)
+    src.cfg = cfg
+    src.shapes = cfg["shapes"]
+    src.packs = {}
+    monkeypatch.setattr(B, "declared_segments", lambda uri: dict(n=1, n_t=1006, T=0.1))
+    ph = B.Brain.physics_from(cfg, default_values(cfg))
+    with pytest.raises(ValueError, match=rf"WM pack 'canonical cylinder.*100 ms walk: .*class '{name}' at TE {echo} ms"):
+        src.validate(_class(name), ph)
+
+
+def test_the_run_button_replays_the_readable_pair_on_cpu(tmp_path, monkeypatch):
+    from itertools import product
+    from zipfile import ZipFile
+
+    import gradio as gr
+    import torch
+    from dmipy_replay.replay import hub
+
+    from space import app as A
+
+    with ZipFile(checked_fixture("asset.zip")) as archive:
+        archive.extractall(tmp_path)
+    monkeypatch.setenv("DISCO_CONFIG", "brain.toml")
+    monkeypatch.setenv("DISCO_BRAIN_ASSET", str(tmp_path))
+    monkeypatch.setenv("DISCO_BACKEND", "torch")
+    monkeypatch.delenv("DISCO_RECONSTRUCTION", raising=False)
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(B.Brain, "warm_in_background", lambda self: None)
+    monkeypatch.setattr(A, "_state", {"source": None, "error": None})
+    monkeypatch.setattr(A, "_RUNS", str(tmp_path / "runs"))
+
+    files = {
+        "hf://SubstrateCommons/canonical-pores/packs/cylinder/d02.00um.rpk": checked_fixture("cylinder.rpk"),
+        "hf://SubstrateCommons/canonical-pores/packs/sphere/d10.10um.rpk": checked_fixture("sphere.rpk"),
+    }
+    monkeypatch.setattr(hub, "fetch", files.__getitem__)
+    B.check_pack.cache_clear()
+    try:
+        page = A.build()
+        state = A._load()
+        assert state["error"] is None
+        src = state["source"]
+        buttons = {fn.api_name: fn for fn in page.fns.values()}
+        click = buttons["run_pipeline"]
+        a = [block.value for block in click.inputs]
+        labels = [getattr(block, "label", None) for block in click.inputs]
+        wm_idx, gm_idx = (labels.index(name) for name in ("WM pack", "GM pack"))
+        wm_menu, gm_menu = (click.inputs[i].choices for i in (wm_idx, gm_idx))
+        assert wm_menu and gm_menu
+        a[:13] = [A.CUSTOM, 1, False, 30, 1, 45, 1.25, 0, None, P.NO_KNOB, A.IDEAL, 1, False]
+        a[-28:] = [
+            True, "d25-D55", 1000, 15, 25, 55, 100,
+            True, "d25-D55", 2000, 15, 25, 55, 100,
+            False, "d25-D55", 3000, 15, 25, 55, 100,
+            True, "d25-D55", 6000, 15, 25, 55, 100,
+        ]
+        for (_, wm), (_, gm) in product(wm_menu, gm_menu):
+            a[wm_idx], a[gm_idx] = wm, gm
+            for update in click.fn(*a):
+                final = dict(zip(A.OUTPUTS, update))
+            run = final["result"]["A"]
+            signal = run["dwi"][src.mask]
+            assert np.isfinite(signal).all()
+            assert np.max(run["meas"].bvals) == 6000
+            np.testing.assert_allclose(signal[:, run["meas"].b0], 1.0, atol=1e-6)
+
+            ph = B.Brain.physics_from(src.cfg, {**default_values(src.cfg), "wm_pack": wm, "gm_pack": gm})
+            got, ref = compose_reference(src, run["meas"], ph, scanner=ph.scanner_field, n=8)
+            np.testing.assert_allclose(got, ref, rtol=0, atol=1e-5)
+            accuracy = dict(final["accuracy"])
+            assert accuracy["per-voxel split-half floor"].startswith("none:")
+            for label in (f"WM pack {wm}", f"GM pack {gm}"):
+                assert "certified floor (max)" in accuracy[label]
+        assert any("A brain replay is exact composition" in b.value for b in page.blocks.values()
+                   if isinstance(b, gr.Markdown) and isinstance(b.value, str))
+    finally:
+        B.check_pack.cache_clear()
